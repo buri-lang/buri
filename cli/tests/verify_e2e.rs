@@ -1741,3 +1741,154 @@ fn loopForever(x: Int): Int ensures (return > 0) { loopForever(x) }
     );
     assert!(!unmeas.buri(&["verify", "//lib/m"]).status.success());
 }
+
+#[test]
+fn native_and_js_backends_agree_on_replay_conformance_suite() {
+    // Cross-backend differential conformance:
+    // - fresh list inserted into Map (`map.putAt` COW sharing) then mutated afterward,
+    // - retained list aliasing with `push`, `concat`, and `sort`,
+    // - narrow signed int (`I8`/`I32`) `-0` -> `toF64()`,
+    // - SPEC 7.2 float equality (`NaN == NaN` and `-0.0 == +0.0`),
+    // - record updates,
+    // - canonical `Decimal` `Equal`, `Hash`, and `Ordered` (including negative scale).
+    let replay_body = r#"from "core/decimal" import * as decimal;
+from "core/decimal" import { Decimal };
+from "core/io" import * as io;
+from "core/map" import * as map;
+from "core/order" import { Order };
+from "platform/effect" import { Allocator, Stdout };
+
+struct Rec {
+    x: Int,
+    y: Int,
+}
+
+export fn runReplay<C: Allocator + Stdout>(ctx: C): Result<(), Str> {
+    // 1. Fresh list stored into Map (`map.putAt`) then mutated via `push`:
+    //    Map's stored copy MUST stay untouched.
+    let fresh = [10, 20];
+    let m1 = map.empty<Str, [Int]>().insert(ctx, "k", fresh);
+    let mutated = fresh.push(ctx, 30);
+    let stored_len = match (m1.get("k")) { .Some(xs) => xs.length(), .None => -1 };
+
+    // 2. Retained list alias with push, concat, and sort.
+    let base = [3, 1, 2];
+    let joined = base.concat(ctx, [4]);
+    let sorted = base.sort(ctx);
+    let alias_ok = base.at(0) == 3 && joined.length() == 4 && sorted.at(0) == 1 && mutated.length() == 3;
+
+    // 3. Narrow signed I8 / I32 `-0` -> `toF64()` must normalize to `+0.0`.
+    let z32: I32 = 0;
+    let nz32: I32 = -z32;
+    let z8: I8 = 0;
+    let nz8: I8 = -z8;
+    let i32_pos = (1.0 / nz32.toF64()) > 0.0;
+    let i8_pos = (1.0 / nz8.toF64()) > 0.0;
+
+    // 4. SPEC 7.2 float equality: NaN == NaN and -0.0 == +0.0.
+    let nan = 0.0 / 0.0;
+    let nan_eq = nan == nan;
+    let zero_eq = (-0.0) == 0.0;
+
+    // 5. Record update + canonical Decimal Equal, Hash, and Ordered (including negative scale).
+    let r1 = Rec { x: 1, y: 2 };
+    let r2 = Rec { ..r1, x: 9 };
+    let rec_ok = r1.x == 1 && r2.x == 9 && r2.y == 2;
+    let d1 = Decimal { units: 10, scale: 1 };
+    let d2 = Decimal { units: 100, scale: 2 };
+    let d3 = decimal.of(10, 1);
+    let dneg = Decimal { units: 1, scale: -1 };
+    let dzero = Decimal { units: 1, scale: 0 };
+    let dec_ok = (d1 == d2)
+        && (d2 == d3)
+        && (d1.hash() == d2.hash())
+        && (dneg == dzero)
+        && (dneg.compare(dzero) == Order.Equal);
+
+    let line = "stored=${stored_len} alias=${alias_ok} i32=${i32_pos} i8=${i8_pos} nan=${nan_eq} z=${zero_eq} rec=${rec_ok} dec=${dec_ok}";
+    let _ = io.println(ctx, line).ignore();
+    .Ok(())
+}
+"#;
+
+    let s = Scratch::new("ws6-backend-conformance");
+    s.write(
+        "lib/replay/BUILD.buri",
+        "library {\n    sources: []\n    visibility: [\"//cmd/js_app\", \"//cmd/native_app\"]\n}\n",
+    );
+    s.write("lib/replay/lib.buri", replay_body);
+    s.write(
+        "cmd/js_app/BUILD.buri",
+        "binary {\n    dependencies: [\"//lib/replay\"]\n}\n",
+    );
+    s.write(
+        "cmd/js_app/main.buri",
+        r#"from "//lib/replay" import { runReplay };
+from "node" import { NodeHost };
+from "platform/effect" import { Allocator, Stdout };
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    runReplay(ctx)
+}
+"#,
+    );
+    s.write(
+        "cmd/native_app/BUILD.buri",
+        "binary {\n    outputs: [{ platform: \"native\" }]\n    dependencies: [\"//lib/replay\"]\n}\n",
+    );
+    s.write(
+        "cmd/native_app/main.buri",
+        r#"from "//lib/replay" import { runReplay };
+from "native" import { NativeHost };
+from "platform/effect" import { Allocator, Stdout };
+export fn main(host: NativeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc, Stdout: host.stdout };
+    runReplay(ctx)
+}
+"#,
+    );
+
+    let expected = "stored=2 alias=true i32=true i8=true nan=true z=true rec=true dec=true";
+
+    // Always verify JS target builds cleanly.
+    let js_build = s.buri(&["build", "//cmd/js_app"]);
+    assert!(
+        js_build.status.success(),
+        "JS build failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&js_build.stdout),
+        String::from_utf8_lossy(&js_build.stderr),
+    );
+
+    // Run JS target whenever a JS runtime (`bun`/`node`/`BURI_JS`) is available.
+    let js_run = s.buri(&["run", "//cmd/js_app"]);
+    let js_stderr = String::from_utf8_lossy(&js_run.stderr);
+    let js_stdout = match js_run.status.success() {
+        true => {
+            let out = String::from_utf8_lossy(&js_run.stdout).trim().to_string();
+            assert_eq!(out, expected, "JS replay conformance mismatch: {out}");
+            Some(out)
+        }
+        false if js_stderr.contains("needs a JavaScript runtime") => None,
+        false => panic!("JS replay conformance failed:\nstderr:\n{js_stderr}"),
+    };
+
+    // Build and run native target directly and assert exact agreement.
+    let nat_run = s.buri(&["run", "//cmd/native_app"]);
+    assert!(
+        nat_run.status.success(),
+        "native replay conformance failed:\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&nat_run.stdout),
+        String::from_utf8_lossy(&nat_run.stderr),
+    );
+    let nat_stdout = String::from_utf8_lossy(&nat_run.stdout).trim().to_string();
+    assert_eq!(
+        nat_stdout, expected,
+        "native replay conformance mismatch: {nat_stdout}"
+    );
+    if let Some(js_out) = js_stdout {
+        assert_eq!(
+            nat_stdout, js_out,
+            "native and JS backends diverged on replay conformance!"
+        );
+    }
+}

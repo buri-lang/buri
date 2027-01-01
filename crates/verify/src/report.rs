@@ -128,6 +128,32 @@ pub struct LeanAuditReport {
     pub sources: Vec<LeanAuditSource>,
 }
 
+/// Standardized telemetry emitted by bounded model checking / exploration runs.
+#[derive(Clone, PartialEq, Eq, Debug, Default)]
+pub struct BoundedTelemetry {
+    pub explored_states: u64,
+    pub explored_edges: u64,
+    pub explored_actions: u64,
+    pub limit_hit: bool,
+    pub reachable_faults: Vec<String>,
+    pub unreachable_faults: Vec<String>,
+    pub minimized_trace: Vec<String>,
+    pub projected_states: Option<u64>,
+    pub full_states: Option<u64>,
+}
+
+/// Stratified top-level evidence counts for a [`VerificationReport`].
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct StratifiedSummary {
+    pub proved: usize,
+    pub inductively_proved: usize,
+    pub bounded: usize,
+    pub refuted: usize,
+    pub unknown: usize,
+    pub unsupported: usize,
+    pub skipped: usize,
+}
+
 /// One expected obligation independently derived from [`VerificationProgram`].
 #[derive(Clone, PartialEq, Eq, Debug)]
 pub struct ExpectedObligation {
@@ -178,6 +204,17 @@ pub fn expected_obligations(
                 span: oc.span,
             });
         }
+        match (&func.recurses, &func.body) {
+            (Some(rec), Some(body)) => match expr_calls_self(body, func.id) {
+                true => expected.push(ExpectedObligation {
+                    item: func.name.clone(),
+                    kind: "decreases",
+                    span: rec.span,
+                }),
+                false => {}
+            },
+            _ => {}
+        }
     }
     for refinement in &program.refinements {
         match files {
@@ -203,11 +240,86 @@ pub fn expected_obligations(
 pub struct VerificationReport {
     pub obligations: Vec<ObligationRecord>,
     pub lean_audit: Option<LeanAuditReport>,
+    pub bounded_telemetry: Option<BoundedTelemetry>,
+    pub skipped_items: usize,
 }
 
 impl VerificationReport {
+    /// Compute stratified top-level evidence counts across merged obligations
+    /// (so a refuted/unknown obligation with multiple paths never inflates `proved`).
+    pub fn stratified_summary(&self) -> StratifiedSummary {
+        type ObligationKey<'a> = (FileId, &'a str, &'static str, &'a str, u32, u32);
+        let mut grouped: BTreeMap<ObligationKey<'_>, (&'static str, ObligationStatus)> =
+            BTreeMap::new();
+        for o in &self.obligations {
+            let key = (
+                o.span.file,
+                o.item.as_str(),
+                o.kind,
+                o.label.as_str(),
+                o.span.start,
+                o.span.end,
+            );
+            grouped
+                .entry(key)
+                .and_modify(|(_, st)| *st = st.merge(o.status))
+                .or_insert((o.engine, o.status));
+        }
+        let mut s = StratifiedSummary {
+            skipped: self.skipped_items,
+            ..StratifiedSummary::default()
+        };
+        for ((_, _, kind, _, _, _), (engine, status)) in grouped {
+            match status {
+                ObligationStatus::Proved => match (engine, kind) {
+                    ("bounded", _) => s.bounded = s.bounded.saturating_add(1),
+                    ("lean", _) | (_, "decreases") => {
+                        s.inductively_proved = s.inductively_proved.saturating_add(1);
+                    }
+                    _ => s.proved = s.proved.saturating_add(1),
+                },
+                ObligationStatus::Refuted => s.refuted = s.refuted.saturating_add(1),
+                ObligationStatus::Unknown => s.unknown = s.unknown.saturating_add(1),
+                ObligationStatus::Unsupported => s.unsupported = s.unsupported.saturating_add(1),
+            }
+        }
+        s
+    }
+
     pub fn extend(&mut self, other: VerificationReport) {
         self.obligations.extend(other.obligations);
+        self.skipped_items = self.skipped_items.saturating_add(other.skipped_items);
+        match (&mut self.bounded_telemetry, other.bounded_telemetry) {
+            (None, Some(bt)) => self.bounded_telemetry = Some(bt),
+            (Some(a), Some(b)) => {
+                a.explored_states = a.explored_states.saturating_add(b.explored_states);
+                a.explored_edges = a.explored_edges.saturating_add(b.explored_edges);
+                a.explored_actions = a.explored_actions.saturating_add(b.explored_actions);
+                a.limit_hit |= b.limit_hit;
+                let mut reach: BTreeSet<String> = a.reachable_faults.drain(..).collect();
+                reach.extend(b.reachable_faults);
+                let mut unreach: BTreeSet<String> = a.unreachable_faults.drain(..).collect();
+                unreach.extend(b.unreachable_faults);
+                unreach.retain(|f| !reach.contains(f));
+                a.reachable_faults = reach.into_iter().collect();
+                a.unreachable_faults = unreach.into_iter().collect();
+                a.projected_states = match (a.projected_states, b.projected_states) {
+                    (Some(x), Some(y)) => Some(x.saturating_add(y)),
+                    (Some(x), None) | (None, Some(x)) => Some(x),
+                    (None, None) => None,
+                };
+                a.full_states = match (a.full_states, b.full_states) {
+                    (Some(x), Some(y)) => Some(x.saturating_add(y)),
+                    (Some(x), None) | (None, Some(x)) => Some(x),
+                    (None, None) => None,
+                };
+                match (a.minimized_trace.is_empty(), b.minimized_trace.is_empty()) {
+                    (true, false) => a.minimized_trace = b.minimized_trace,
+                    _ => {}
+                }
+            }
+            (_, None) => {}
+        }
         if let Some(other_lean) = other.lean_audit {
             match &mut self.lean_audit {
                 None => self.lean_audit = Some(other_lean),
@@ -244,9 +356,17 @@ impl VerificationReport {
         })
     }
 
-    /// Returns `true` iff any obligation in this report is not `Proved`.
+    /// Returns `true` iff any obligation in this report is not `Proved` or any
+    /// bounded fault scenario was flagged unreachable.
     pub fn has_unproved(&self) -> bool {
-        self.obligations.iter().any(|o| !o.status.is_proved())
+        let any_unproved = self.obligations.iter().any(|o| !o.status.is_proved());
+        match any_unproved {
+            true => true,
+            false => self
+                .bounded_telemetry
+                .as_ref()
+                .is_some_and(|bt| !bt.unreachable_faults.is_empty()),
+        }
     }
 
     /// Reconcile emitted obligation records against the independently derived
@@ -260,6 +380,9 @@ impl VerificationReport {
         for exp in expected {
             let covered = self.obligations.iter().any(|o| {
                 (o.span == exp.span)
+                    | ((exp.kind == "decreases")
+                        & (o.item == exp.item)
+                        & ((o.kind == "decreases") | o.label.contains("termination measure")))
                     | ((exp.kind == "refinement") & (o.item == exp.item) & !o.status.is_proved())
             });
             match covered {
@@ -373,6 +496,20 @@ impl VerificationReport {
                             }
                             None => {}
                         }
+                        match r.assumptions.is_empty() {
+                            false => {
+                                out.push_str(",\"assumptions\":[");
+                                for (a_idx, a) in r.assumptions.iter().enumerate() {
+                                    match a_idx > 0 {
+                                        true => out.push(','),
+                                        false => {}
+                                    }
+                                    json_str_into(&mut out, a);
+                                }
+                                out.push(']');
+                            }
+                            true => {}
+                        }
                         out.push('}');
                     }
                     out.push(']');
@@ -386,7 +523,18 @@ impl VerificationReport {
             .iter()
             .flat_map(|o| o.assumptions.iter().map(String::as_str))
             .collect();
-        out.push_str("],\"assumptions\":[");
+        let summary = self.stratified_summary();
+        let _ = write!(
+            out,
+            "],\"summary\":{{\"proved\":{},\"inductively_proved\":{},\"bounded\":{},\"refuted\":{},\"unknown\":{},\"unsupported\":{},\"skipped\":{}}},\"assumptions\":[",
+            summary.proved,
+            summary.inductively_proved,
+            summary.bounded,
+            summary.refuted,
+            summary.unknown,
+            summary.unsupported,
+            summary.skipped,
+        );
         for (i, a) in all_assumptions.iter().enumerate() {
             match i > 0 {
                 true => out.push(','),
@@ -395,6 +543,47 @@ impl VerificationReport {
             json_str_into(&mut out, a);
         }
         out.push(']');
+        match &self.bounded_telemetry {
+            Some(bt) => {
+                let _ = write!(
+                    out,
+                    ",\"bounded_telemetry\":{{\"explored_states\":{},\"explored_edges\":{},\"explored_actions\":{},\"limit_hit\":{},\"reachable_faults\":[",
+                    bt.explored_states, bt.explored_edges, bt.explored_actions, bt.limit_hit,
+                );
+                for (i, f) in bt.reachable_faults.iter().enumerate() {
+                    match i > 0 {
+                        true => out.push(','),
+                        false => {}
+                    }
+                    json_str_into(&mut out, f);
+                }
+                out.push_str("],\"unreachable_faults\":[");
+                for (i, f) in bt.unreachable_faults.iter().enumerate() {
+                    match i > 0 {
+                        true => out.push(','),
+                        false => {}
+                    }
+                    json_str_into(&mut out, f);
+                }
+                out.push_str("],\"minimized_trace\":[");
+                for (i, step) in bt.minimized_trace.iter().enumerate() {
+                    match i > 0 {
+                        true => out.push(','),
+                        false => {}
+                    }
+                    json_str_into(&mut out, step);
+                }
+                out.push(']');
+                match (bt.projected_states, bt.full_states) {
+                    (Some(proj), Some(full)) => {
+                        let _ = write!(out, ",\"projected_states\":{proj},\"full_states\":{full}");
+                    }
+                    _ => {}
+                }
+                out.push('}');
+            }
+            None => {}
+        }
         if let Some(lean) = &self.lean_audit {
             let mut decls = lean.declarations.clone();
             decls.sort_by(|a, b| {
@@ -446,6 +635,105 @@ impl VerificationReport {
         }
         out.push_str("}\n");
         out
+    }
+}
+
+fn expr_calls_self(
+    expr: &crate::ir::VerificationExpression,
+    target: buri_semantics::compiler::semantics::types::FnId,
+) -> bool {
+    use crate::ir::{VerificationCallee, VerificationExpressionKind};
+    match &expr.kind {
+        VerificationExpressionKind::Call { callee, arguments } => {
+            let direct_hit = match callee {
+                VerificationCallee::Direct { function, .. } => *function == target,
+                VerificationCallee::Known { .. }
+                | VerificationCallee::Trait { .. }
+                | VerificationCallee::RefinementProject
+                | VerificationCallee::Opaque { .. } => false,
+            };
+            match direct_hit {
+                true => true,
+                false => arguments.iter().any(|a| expr_calls_self(a, target)),
+            }
+        }
+        VerificationExpressionKind::Let { value, body, .. } => {
+            match expr_calls_self(value, target) {
+                true => true,
+                false => expr_calls_self(body, target),
+            }
+        }
+        VerificationExpressionKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => match expr_calls_self(condition, target) {
+            true => true,
+            false => match expr_calls_self(then_branch, target) {
+                true => true,
+                false => expr_calls_self(else_branch, target),
+            },
+        },
+        VerificationExpressionKind::Match { scrutinee, arms } => {
+            match expr_calls_self(scrutinee, target) {
+                true => true,
+                false => arms.iter().any(|arm| {
+                    match arm
+                        .guard
+                        .as_ref()
+                        .is_some_and(|g| expr_calls_self(g, target))
+                    {
+                        true => true,
+                        false => expr_calls_self(&arm.body, target),
+                    }
+                }),
+            }
+        }
+        VerificationExpressionKind::And { left, right }
+        | VerificationExpressionKind::Or { left, right } => match expr_calls_self(left, target) {
+            true => true,
+            false => expr_calls_self(right, target),
+        },
+        VerificationExpressionKind::Unary { operand, .. }
+        | VerificationExpressionKind::Field { base: operand, .. }
+        | VerificationExpressionKind::TupleIndex { base: operand, .. }
+        | VerificationExpressionKind::Try { base: operand, .. }
+        | VerificationExpressionKind::Old(operand)
+        | VerificationExpressionKind::Lambda { body: operand, .. } => {
+            expr_calls_self(operand, target)
+        }
+        VerificationExpressionKind::Primitive { arguments, .. }
+        | VerificationExpressionKind::Struct {
+            fields: arguments, ..
+        }
+        | VerificationExpressionKind::Enum {
+            fields: arguments, ..
+        }
+        | VerificationExpressionKind::Tuple(arguments)
+        | VerificationExpressionKind::Array {
+            elements: arguments,
+            ..
+        } => arguments.iter().any(|a| expr_calls_self(a, target)),
+        VerificationExpressionKind::Index { base, index, .. } => {
+            match expr_calls_self(base, target) {
+                true => true,
+                false => expr_calls_self(index, target),
+            }
+        }
+        VerificationExpressionKind::Forall {
+            condition, body, ..
+        } => match condition
+            .as_ref()
+            .is_some_and(|c| expr_calls_self(c, target))
+        {
+            true => true,
+            false => expr_calls_self(body, target),
+        },
+        VerificationExpressionKind::Literal(_)
+        | VerificationExpressionKind::Variable(_)
+        | VerificationExpressionKind::Constant(_)
+        | VerificationExpressionKind::FunctionReference { .. }
+        | VerificationExpressionKind::Unsupported { .. } => false,
     }
 }
 
@@ -608,5 +896,169 @@ mod tests {
         assert!(report.has_unproved());
         assert_eq!(report.obligations.len(), 1);
         assert_eq!(report.obligations[0].status, ObligationStatus::Unknown);
+    }
+
+    #[test]
+    fn stratified_summary_per_path_assumptions_and_bounded_telemetry_serialize() {
+        let span = Span::new(FileId(0), 1, 5);
+        let mut report = VerificationReport {
+            obligations: vec![
+                ObligationRecord {
+                    item: "f".to_string(),
+                    kind: "ensures",
+                    label: "ensures[0]".to_string(),
+                    engine: "solver",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::Executable,
+                    span,
+                    counterexample: None,
+                    assumptions: vec!["a1".to_string()],
+                },
+                ObligationRecord {
+                    item: "f".to_string(),
+                    kind: "ensures",
+                    label: "ensures[0]".to_string(),
+                    engine: "solver",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::Executable,
+                    span,
+                    counterexample: None,
+                    assumptions: vec!["a2".to_string()],
+                },
+                ObligationRecord {
+                    item: "g".to_string(),
+                    kind: "lean_theorem",
+                    label: "BuriModel.g".to_string(),
+                    engine: "lean",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::ProofOnly,
+                    span,
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "h".to_string(),
+                    kind: "bounded_check",
+                    label: "depth_8".to_string(),
+                    engine: "bounded",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::Executable,
+                    span,
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "k".to_string(),
+                    kind: "ensures",
+                    label: "bad".to_string(),
+                    engine: "solver",
+                    status: ObligationStatus::Refuted,
+                    executability: Executability::Executable,
+                    span,
+                    counterexample: Some("x = 0".to_string()),
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "m".to_string(),
+                    kind: "ensures",
+                    label: "unk".to_string(),
+                    engine: "solver",
+                    status: ObligationStatus::Unknown,
+                    executability: Executability::Executable,
+                    span,
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "u".to_string(),
+                    kind: "ensures",
+                    label: "unsup".to_string(),
+                    engine: "solver",
+                    status: ObligationStatus::Unsupported,
+                    executability: Executability::ProofOnly,
+                    span,
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+            ],
+            lean_audit: None,
+            bounded_telemetry: Some(BoundedTelemetry {
+                explored_states: 120,
+                explored_edges: 340,
+                explored_actions: 5,
+                limit_hit: false,
+                reachable_faults: vec!["disk_full".to_string()],
+                unreachable_faults: vec!["split_brain".to_string()],
+                minimized_trace: vec!["init".to_string(), "crash".to_string()],
+                projected_states: Some(42),
+                full_states: Some(120),
+            }),
+            skipped_items: 2,
+        };
+        let extra = VerificationReport {
+            obligations: Vec::new(),
+            lean_audit: None,
+            bounded_telemetry: Some(BoundedTelemetry {
+                explored_states: 10,
+                explored_edges: 20,
+                explored_actions: 1,
+                limit_hit: true,
+                reachable_faults: Vec::new(),
+                unreachable_faults: Vec::new(),
+                minimized_trace: Vec::new(),
+                projected_states: None,
+                full_states: None,
+            }),
+            skipped_items: 1,
+        };
+        report.extend(extra);
+        let json = report.to_json(|_| ("probe.buri".to_string(), 1, 1));
+        assert!(
+            json.contains("\"summary\":{\"proved\":1,\"inductively_proved\":1,\"bounded\":1,\"refuted\":1,\"unknown\":1,\"unsupported\":1,\"skipped\":3}"),
+            "expected stratified 7-bucket summary (merged by obligation ID):\n{json}"
+        );
+        assert!(
+            report.has_unproved(),
+            "report with non-proved obligations must fail closed"
+        );
+        // Directly verify that an all-Proved report still fails closed when
+        // bounded_telemetry reports unreachable fault scenarios.
+        let mut all_proved_with_fault = VerificationReport {
+            obligations: vec![ObligationRecord {
+                item: "ok".to_string(),
+                kind: "ensures",
+                label: "ensures[0]".to_string(),
+                engine: "solver",
+                status: ObligationStatus::Proved,
+                executability: Executability::Executable,
+                span,
+                counterexample: None,
+                assumptions: Vec::new(),
+            }],
+            lean_audit: None,
+            bounded_telemetry: Some(BoundedTelemetry {
+                unreachable_faults: vec!["partition".to_string()],
+                ..BoundedTelemetry::default()
+            }),
+            skipped_items: 0,
+        };
+        assert!(
+            all_proved_with_fault.has_unproved(),
+            "unreachable fault scenarios must cause has_unproved() to fail closed even when all obligations are Proved"
+        );
+        all_proved_with_fault.bounded_telemetry = None;
+        assert!(!all_proved_with_fault.has_unproved());
+        assert!(
+            json.contains("\"paths\":[{\"id\":\"probe.buri::f::ensures::ensures[0]@1:1#path:0\",\"status\":\"proved\",\"assumptions\":[\"a1\"]},{\"id\":\"probe.buri::f::ensures::ensures[0]@1:1#path:1\",\"status\":\"proved\",\"assumptions\":[\"a2\"]}]"),
+            "expected per-path assumptions preserved on ID merge:\n{json}"
+        );
+        assert!(
+            json.contains("\"explored_states\":130,\"explored_edges\":360,\"explored_actions\":6,\"limit_hit\":true")
+                && json.contains("\"reachable_faults\":[\"disk_full\"]")
+                && json.contains("\"unreachable_faults\":[\"split_brain\"]")
+                && json.contains("\"minimized_trace\":[\"init\",\"crash\"]")
+                && json.contains("\"projected_states\":42,\"full_states\":120"),
+            "expected bounded telemetry fields in JSON:\n{json}"
+        );
     }
 }

@@ -613,6 +613,11 @@ fn represent(v: Expr, from: Prim, to: Prim) -> Expr {
     match (from.is_bigint(), to.is_bigint()) {
         (false, true) => Expr::call(Expr::ident("BigInt"), vec![v]),
         (true, false) => Expr::call(Expr::ident("Number"), vec![v]),
+        (false, false) if matches!(from, Prim::I8 | Prim::I16 | Prim::I32) && to == Prim::F64 => {
+            // Normalize JavaScript `-0` on narrow signed ints to IEEE-754 `+0.0`
+            // so `toF64()` / `toF32()` agrees bit-for-bit with native `sitofp`.
+            Expr::bin(BinOp::Add, v, Expr::Num(F64(0.0)))
+        }
         _ => v,
     }
 }
