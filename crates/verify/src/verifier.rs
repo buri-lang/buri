@@ -641,8 +641,8 @@ impl<'a> FunctionVerifier<'a> {
                 None => entry_env.clone(),
             };
             let post_scope = EvaluationScope::new(&post_env, Some(&entry_env));
-            for ens in &func.ensures {
-                let label = format!("postcondition (`ensures`) of `{}`", func.name);
+            for (idx, ens) in func.ensures.iter().enumerate() {
+                let label = format!("postcondition (`ensures[{idx}]`) of `{}`", func.name);
                 self.prove_clause_with_foralls(
                     &path_state.solver,
                     &path_state.assumed_foralls,
@@ -753,8 +753,11 @@ impl<'a> FunctionVerifier<'a> {
                 self.prove_predicate(&guarded_solver, &clause.expression, scope)
             })
         });
-        for clause in &struct_info.transitions {
-            let label = format!("transition of `{}` in `{}`", struct_info.name, func.name);
+        for (idx, clause) in struct_info.transitions.iter().enumerate() {
+            let label = format!(
+                "transition[{idx}] of `{}` in `{}`",
+                struct_info.name, func.name
+            );
             if satisfied_by_some_param {
                 self.record_pass(&label, clause.name.as_deref(), clause.span);
             } else {

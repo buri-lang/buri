@@ -298,7 +298,10 @@ impl VerificationReport {
             BTreeMap::new();
         for o in &self.obligations {
             let (file, line, col) = resolve_span(o.span);
-            let id = format!("{}::{}::{}::{}", file, o.item, o.kind, o.label);
+            let id = format!(
+                "{}::{}::{}::{}@{}:{}",
+                file, o.item, o.kind, o.label, line, col
+            );
             grouped.entry((id, file, line, col)).or_default().push(o);
         }
 
@@ -559,15 +562,15 @@ mod tests {
         });
         let json = r.to_json(|_| ("probe.buri".to_string(), 5, 1));
         assert_eq!(
-            json.matches("\"id\":\"probe.buri::advance::contract::ensures\"")
+            json.matches("\"id\":\"probe.buri::advance::contract::ensures@5:1\"")
                 .count(),
             1,
             "mixed branches must aggregate into one top-level ID:\n{json}"
         );
         assert!(
             json.contains("\"status\":\"refuted\"")
-                && json.contains("\"id\":\"probe.buri::advance::contract::ensures#path:0\"")
-                && json.contains("\"id\":\"probe.buri::advance::contract::ensures#path:1\"")
+                && json.contains("\"id\":\"probe.buri::advance::contract::ensures@5:1#path:0\"")
+                && json.contains("\"id\":\"probe.buri::advance::contract::ensures@5:1#path:1\"")
                 && json.contains("\"counterexample\":\"n = 9\""),
             "expected aggregate refuted + distinct path IDs:\n{json}"
         );
