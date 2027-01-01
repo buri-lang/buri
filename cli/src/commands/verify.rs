@@ -268,11 +268,19 @@ fn run_lean_export(
         .map(|t| workspace.label(t))
         .unwrap_or_else(|| "<root>".to_string());
     let model_sha = hash_bytes(exported.model_lean.as_bytes());
-    let mut audit_sources = vec![LeanAuditSource {
-        package: target_label.clone(),
-        path: "BuriModel.lean".to_string(),
-        sha256: model_sha,
-    }];
+    let manifest_sha = hash_bytes(exported.manifest_json.as_bytes());
+    let mut audit_sources = vec![
+        LeanAuditSource {
+            package: target_label.clone(),
+            path: "BuriModel.lean".to_string(),
+            sha256: model_sha,
+        },
+        LeanAuditSource {
+            package: target_label.clone(),
+            path: "lean_manifest.json".to_string(),
+            sha256: manifest_sha,
+        },
+    ];
     let mut audit_decls = Vec::new();
     let mut overall_status = LeanAuditStatus::Verified;
 
@@ -310,61 +318,75 @@ fn run_lean_export(
         }
     }
 
-    // 1. Audit generated theorems in `BuriModel.lean`.
-    let root_status = match run_lake_audit(&lean_dir) {
-        LakeOutcome::Ok => ObligationStatus::Proved,
-        LakeOutcome::Unavailable(err) => {
-            overall_status = LeanAuditStatus::LeanUnavailable;
-            diagnostics.push(
-                Diagnostic::error(
-                    Span::NONE,
-                    format!(
-                        "Lean 4 export succeeded, but `lake` is unavailable ({err}); verification did not run and requested guarantees are NOT verified"
-                    ),
-                )
-                .with_code("verification-failed"),
-            );
-            ObligationStatus::Unknown
-        }
-        LakeOutcome::Failed(msg) => {
-            overall_status = LeanAuditStatus::Failed;
-            diagnostics.push(
-                Diagnostic::error(
-                    Span::NONE,
-                    format!("Lean 4 verification (`lake build Audit`) failed:\n{msg}"),
-                )
-                .with_code("verification-failed"),
-            );
-            ObligationStatus::Refuted
-        }
+    let closure_targets: Vec<TargetId> = match target {
+        Some(t) => workspace.closure(t),
+        None => Vec::new(),
     };
-    for thm in &exported.theorems {
-        audit_decls.push(LeanAuditDeclaration {
-            package: target_label.clone(),
-            name: thm.clone(),
-            kind: "lean_theorem",
-            status: root_status,
+    let has_proof_blocks = closure_targets
+        .iter()
+        .any(|tid| match workspace.rule(*tid) {
+            Rule::Library(lib) => lib.proofs.is_some(),
+            _ => false,
         });
-        report.obligations.push(ObligationRecord {
-            item: target_label.clone(),
-            kind: "lean_theorem",
-            label: thm.clone(),
-            engine: "lean",
-            status: root_status,
-            executability: Executability::ProofOnly,
-            span: Span::NONE,
-            counterexample: None,
-            assumptions: Vec::new(),
-        });
+
+    // 1. Audit generated theorems in `BuriModel.lean` (or fail closed if both
+    //    generated theorems and declared `proofs` blocks are empty).
+    let run_root_audit = !matches!(
+        (exported.theorems.is_empty(), has_proof_blocks),
+        (true, true)
+    );
+    if run_root_audit {
+        let root_status = match run_lake_audit(&lean_dir) {
+            LakeOutcome::Ok => ObligationStatus::Proved,
+            LakeOutcome::Unavailable(err) => {
+                overall_status = LeanAuditStatus::LeanUnavailable;
+                diagnostics.push(
+                    Diagnostic::error(
+                        Span::NONE,
+                        format!(
+                            "Lean 4 export succeeded, but `lake` is unavailable ({err}); verification did not run and requested guarantees are NOT verified"
+                        ),
+                    )
+                    .with_code("verification-failed"),
+                );
+                ObligationStatus::Unknown
+            }
+            LakeOutcome::Failed(msg) => {
+                overall_status = LeanAuditStatus::Failed;
+                diagnostics.push(
+                    Diagnostic::error(
+                        Span::NONE,
+                        format!("Lean 4 verification (`lake build Audit`) failed:\n{msg}"),
+                    )
+                    .with_code("verification-failed"),
+                );
+                ObligationStatus::Refuted
+            }
+        };
+        for thm in &exported.theorems {
+            audit_decls.push(LeanAuditDeclaration {
+                package: target_label.clone(),
+                name: thm.clone(),
+                kind: "lean_theorem",
+                status: root_status,
+            });
+            report.obligations.push(ObligationRecord {
+                item: target_label.clone(),
+                kind: "lean_theorem",
+                label: thm.clone(),
+                engine: "lean",
+                status: root_status,
+                executability: Executability::ProofOnly,
+                span: Span::NONE,
+                counterexample: None,
+                assumptions: Vec::new(),
+            });
+        }
     }
 
     // 2. Compile and strictly audit every `proofs { sources, guarantees }` block
     //    in the target's dependency closure, isolated per package so colliding
     //    local filenames or namespaces across packages never interfere.
-    let closure_targets: Vec<TargetId> = match target {
-        Some(t) => workspace.closure(t),
-        None => Vec::new(),
-    };
     for tid in closure_targets {
         match audited_proof_targets.insert(tid) {
             true => {}
@@ -463,6 +485,7 @@ fn run_lean_export(
                 match write_package_lean_files(
                     &pkg_lean_dir,
                     &exported.model_lean,
+                    &exported.manifest_json,
                     &staged_sources,
                     &pkg_audit_lean,
                     &lakefile,
@@ -555,6 +578,7 @@ fn write_lean_files(
     let write_files = [
         ("BuriModel.lean", exported.model_lean.as_str()),
         ("Audit.lean", exported.audit_lean.as_str()),
+        ("lean_manifest.json", exported.manifest_json.as_str()),
         (
             "lakefile.lean",
             "import Lake\nopen Lake DSL\npackage buri_verify\nlean_lib BuriModel\nlean_lib Audit\n",
@@ -569,12 +593,14 @@ fn write_lean_files(
 fn write_package_lean_files(
     pkg_lean_dir: &Path,
     model_lean: &str,
+    manifest_json: &str,
     staged_sources: &[(String, Vec<u8>)],
     audit_lean: &str,
     lakefile: &str,
 ) -> std::io::Result<()> {
     std::fs::create_dir_all(pkg_lean_dir)?;
     std::fs::write(pkg_lean_dir.join("BuriModel.lean"), model_lean)?;
+    std::fs::write(pkg_lean_dir.join("lean_manifest.json"), manifest_json)?;
     for (rel, bytes) in staged_sources {
         let dest = pkg_lean_dir.join(rel);
         match dest.parent() {
