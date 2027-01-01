@@ -318,9 +318,11 @@ const SYMBOL_STR_LEN: u32 = 2;
 const SYMBOL_AT: u32 = 3;
 const SYMBOL_TAG: u32 = 4;
 const SYMBOL_PATH_PARENT: u32 = 5;
+const SYMBOL_OPTION_WITH_DEFAULT: u32 = 6;
 const SYMBOL_TUPLE_BASE: u32 = 0x1000_0000;
 const SYMBOL_FIELD_BASE: u32 = 0x2000_0000;
 const SYMBOL_ENUM_BASE: u32 = 0x4000_0000;
+const SYMBOL_ENUM_CTOR_BASE: u32 = 0x6000_0000;
 const VAR_CONST_BASE: u32 = 0x8000_0000;
 const VAR_SKOLEM_BASE: u32 = 0xC000_0000;
 
@@ -339,6 +341,12 @@ fn enum_symbol(constructor: TyConId, variant_tag: usize, field_index: usize) -> 
         .saturating_add((constructor.index() as u32).wrapping_mul(4096))
         .saturating_add((variant_tag as u32).wrapping_mul(64))
         .saturating_add(field_index as u32)
+}
+
+fn enum_ctor_symbol(constructor: TyConId, variant_tag: usize) -> u32 {
+    SYMBOL_ENUM_CTOR_BASE
+        .saturating_add((constructor.index() as u32).wrapping_mul(256))
+        .saturating_add(variant_tag as u32)
 }
 
 fn const_var(const_id: ConstId) -> Term {
@@ -1409,13 +1417,18 @@ impl<'a> FunctionVerifier<'a> {
                     let tag = Term::App(SYMBOL_TAG, vec![en.clone()]);
                     ps.solver
                         .assume(Fact::Eq(tag, Term::Const(variant_tag.index() as i128)));
-                    for (idx, ft) in field_terms.into_iter().enumerate() {
+                    for (idx, ft) in field_terms.iter().enumerate() {
                         let proj = Term::App(
                             enum_symbol(*constructor, variant_tag.index(), idx),
                             vec![en.clone()],
                         );
-                        ps.solver.assume(Fact::Eq(proj, ft));
+                        ps.solver.assume(Fact::Eq(proj, ft.clone()));
                     }
+                    let ctor = Term::App(
+                        enum_ctor_symbol(*constructor, variant_tag.index()),
+                        field_terms,
+                    );
+                    ps.solver.assume(Fact::Eq(en.clone(), ctor));
                     out.push(ps, en);
                 }
                 out
@@ -2044,16 +2057,82 @@ impl<'a> FunctionVerifier<'a> {
                         }
                         return res;
                     }
+                    KnownOperation::Option(OptionOperation::WithDefault) => {
+                        match (arg_terms.first(), arg_terms.get(1)) {
+                            (Some(opt), Some(def)) => {
+                                let res = Term::App(
+                                    SYMBOL_OPTION_WITH_DEFAULT,
+                                    vec![opt.clone(), def.clone()],
+                                );
+                                let tag = Term::App(SYMBOL_TAG, vec![opt.clone()]);
+                                match (
+                                    solver.prove(&Fact::Eq(tag.clone(), Term::Const(0))),
+                                    self.option_con,
+                                ) {
+                                    (Some(_), Some(opt_con)) => {
+                                        let payload = Term::App(
+                                            enum_symbol(opt_con, 0, 0),
+                                            vec![opt.clone()],
+                                        );
+                                        solver.assume(Fact::Eq(res.clone(), payload));
+                                    }
+                                    _ => match solver.prove(&Fact::Eq(tag, Term::Const(1))) {
+                                        Some(_) => {
+                                            solver.assume(Fact::Eq(res.clone(), def.clone()));
+                                        }
+                                        None => {}
+                                    },
+                                }
+                                self.assume_type_invariants(solver, &res, result_type);
+                                return res;
+                            }
+                            _ => {}
+                        }
+                    }
+                    KnownOperation::Option(OptionOperation::IsSome)
+                    | KnownOperation::Result(ResultOperation::IsOk) => match arg_terms.first() {
+                        Some(val) => {
+                            let res = self.fresh_term("is_first_variant");
+                            let tag = Term::App(SYMBOL_TAG, vec![val.clone()]);
+                            match solver.prove(&Fact::Eq(tag.clone(), Term::Const(0))) {
+                                Some(_) => {
+                                    solver.assume(Fact::BoolTrue(res.clone()));
+                                }
+                                None => match solver.prove(&Fact::Eq(tag, Term::Const(1))) {
+                                    Some(_) => {
+                                        solver.assume(Fact::BoolFalse(res.clone()));
+                                    }
+                                    None => {}
+                                },
+                            }
+                            return res;
+                        }
+                        None => {}
+                    },
+                    KnownOperation::Option(OptionOperation::IsNone)
+                    | KnownOperation::Result(ResultOperation::IsErr) => match arg_terms.first() {
+                        Some(val) => {
+                            let res = self.fresh_term("is_second_variant");
+                            let tag = Term::App(SYMBOL_TAG, vec![val.clone()]);
+                            match solver.prove(&Fact::Eq(tag.clone(), Term::Const(1))) {
+                                Some(_) => {
+                                    solver.assume(Fact::BoolTrue(res.clone()));
+                                }
+                                None => match solver.prove(&Fact::Eq(tag, Term::Const(0))) {
+                                    Some(_) => {
+                                        solver.assume(Fact::BoolFalse(res.clone()));
+                                    }
+                                    None => {}
+                                },
+                            }
+                            return res;
+                        }
+                        None => {}
+                    },
                     KnownOperation::String(StringOperation::IsEmpty)
                     | KnownOperation::List(_)
                     | KnownOperation::Set(_)
-                    | KnownOperation::Map(_)
-                    | KnownOperation::Option(
-                        OptionOperation::WithDefault
-                        | OptionOperation::IsSome
-                        | OptionOperation::IsNone,
-                    )
-                    | KnownOperation::Result(ResultOperation::IsOk | ResultOperation::IsErr) => {}
+                    | KnownOperation::Map(_) => {}
                 }
                 let res = self.fresh_term("known_call");
                 self.assume_type_invariants(solver, &res, result_type);
@@ -2530,6 +2609,38 @@ impl<'a> FunctionVerifier<'a> {
                 .is_some_and(|t| solver.prove(&Fact::BoolTrue(t)).is_some()),
             VerificationExpressionKind::Call {
                 callee:
+                    VerificationCallee::Known {
+                        operation:
+                            KnownOperation::Option(OptionOperation::IsSome)
+                            | KnownOperation::Result(ResultOperation::IsOk),
+                        ..
+                    },
+                arguments,
+            } => arguments.first().is_some_and(|a| {
+                self.expr_to_term(a, scope).is_some_and(|t| {
+                    solver
+                        .prove(&Fact::Eq(Term::App(SYMBOL_TAG, vec![t]), Term::Const(0)))
+                        .is_some()
+                })
+            }),
+            VerificationExpressionKind::Call {
+                callee:
+                    VerificationCallee::Known {
+                        operation:
+                            KnownOperation::Option(OptionOperation::IsNone)
+                            | KnownOperation::Result(ResultOperation::IsErr),
+                        ..
+                    },
+                arguments,
+            } => arguments.first().is_some_and(|a| {
+                self.expr_to_term(a, scope).is_some_and(|t| {
+                    solver
+                        .prove(&Fact::Eq(Term::App(SYMBOL_TAG, vec![t]), Term::Const(1)))
+                        .is_some()
+                })
+            }),
+            VerificationExpressionKind::Call {
+                callee:
                     VerificationCallee::Trait {
                         structural_equality: true,
                         ..
@@ -2901,6 +3012,11 @@ impl<'a> FunctionVerifier<'a> {
                     let s = self.expr_to_term(arguments.first()?, scope)?;
                     Some(Term::App(SYMBOL_STR_LEN, vec![s]))
                 }
+                KnownOperation::Option(OptionOperation::WithDefault) => {
+                    let opt = self.expr_to_term(arguments.first()?, scope)?;
+                    let def = self.expr_to_term(arguments.get(1)?, scope)?;
+                    Some(Term::App(SYMBOL_OPTION_WITH_DEFAULT, vec![opt, def]))
+                }
                 KnownOperation::List(_)
                 | KnownOperation::String(_)
                 | KnownOperation::Set(_)
@@ -2910,6 +3026,21 @@ impl<'a> FunctionVerifier<'a> {
                 | KnownOperation::Path(_)
                 | KnownOperation::FileSystem(_) => None,
             },
+            VerificationExpressionKind::Enum {
+                constructor,
+                variant_tag,
+                fields,
+                ..
+            } => {
+                let mut fterms = Vec::with_capacity(fields.len());
+                for f in fields {
+                    fterms.push(self.expr_to_term(f, scope)?);
+                }
+                Some(Term::App(
+                    enum_ctor_symbol(*constructor, variant_tag.index()),
+                    fterms,
+                ))
+            }
             VerificationExpressionKind::Let { .. }
             | VerificationExpressionKind::If { .. }
             | VerificationExpressionKind::Match { .. }
@@ -2918,7 +3049,6 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
             | VerificationExpressionKind::Struct { .. }
-            | VerificationExpressionKind::Enum { .. }
             | VerificationExpressionKind::Tuple(_)
             | VerificationExpressionKind::Array { .. }
             | VerificationExpressionKind::Index { .. }
@@ -2997,6 +3127,7 @@ impl<'a> FunctionVerifier<'a> {
                 variant_tag,
                 fields,
             } => {
+                let mut fterms = Vec::with_capacity(fields.len());
                 for (idx, f) in fields.iter().enumerate() {
                     let proj = Term::App(
                         enum_symbol(*constructor, variant_tag.index(), idx),
@@ -3004,7 +3135,12 @@ impl<'a> FunctionVerifier<'a> {
                     );
                     self.assume_type_invariants(&mut ps.solver, &proj, &f.pattern.type_);
                     self.bind_pattern(ps, &f.pattern, &proj);
+                    fterms.push(proj);
                 }
+                ps.solver.assume(Fact::Eq(
+                    value.clone(),
+                    Term::App(enum_ctor_symbol(*constructor, variant_tag.index()), fterms),
+                ));
             }
             VerificationPatternKind::Array { .. }
             | VerificationPatternKind::Or(_)
@@ -3584,6 +3720,75 @@ export fn keepScores(s: State): State
         assert!(
             bad_float_map.has_errors(),
             "OrderedMap<Str, Float> must NOT be assumed reflexive under structural equality"
+        );
+    }
+
+    #[test]
+    fn enum_canonical_terms_and_option_result_operations_verify() {
+        let (ok, _) = verify_source(
+            r#"derive Equal for Role;
+export enum Role {
+    Follower,
+    Leader,
+}
+export struct Node {
+    term: Int,
+    role: Role,
+    votedFor: Option<Int>,
+    prior: Option<Int>,
+}
+export fn stepDown(node: Node, term: Int): Node
+    ensures clearsVote (term <= node.term || return.votedFor == .None)
+    ensures (return.role == .Follower)
+    ensures (return.prior.isNone())
+{
+    if (term > node.term) {
+        Node { term, role: .Follower, votedFor: .None, prior: .None }
+    } else {
+        Node { ..node, role: .Follower, prior: .None }
+    }
+}
+export fn canServe(node: Node): Bool
+    ensures servesLeader (return == false || node.role == .Leader)
+{
+    match (node.role) {
+        .Leader => true,
+        .Follower => false,
+    }
+}
+export fn setScope(tenants: [Int]): Option<[Int]>
+    ensures (return == .Some(tenants))
+{
+    .Some(tenants)
+}
+export fn mergeHard(writeHard: Option<Int>, durableHard: Int): Int
+    ensures recorded (return == writeHard.withDefault(durableHard))
+{
+    writeHard.withDefault(durableHard)
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "Enum/Option positive controls must pass: {:?}",
+            ok.items
+        );
+
+        // Negative controls: wrong variant must be rejected.
+        let (bad_role, _) = verify_source(
+            r#"derive Equal for Role;
+export enum Role { Follower, Leader }
+export fn badRole(): Role ensures (return == .Leader) { .Follower }
+"#,
+        );
+        assert!(bad_role.has_errors(), "wrong variant must be rejected");
+
+        let (bad_is_none, _) = verify_source(
+            r#"export fn badNone(x: Int): Option<Int> ensures (return.isNone()) { .Some(x) }"#,
+        );
+        assert!(
+            bad_is_none.has_errors(),
+            "Some(x) must NOT prove return.isNone()"
         );
     }
 }
