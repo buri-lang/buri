@@ -24,7 +24,7 @@ use crate::ir::{
 use crate::report::{Executability, ObligationRecord, ObligationStatus};
 
 /// Bump whenever verifier semantics or IR hashing rules change.
-const CACHE_SCHEMA_VERSION: &str = "buri-verify-closed-ir-v2";
+const CACHE_SCHEMA_VERSION: &str = "buri-verify-closed-ir-v3";
 
 /// Persisted map from verified closed-IR digests (hex-encoded SHA-256) to
 /// their exact normalized [`ObligationRecord`]s so warm and cold `--json` runs
@@ -134,7 +134,7 @@ impl VerifyCache {
                 buf.push('\n');
             }
         }
-        let tmp = path.with_extension("tmp");
+        let tmp = path.with_extension(format!("{}.tmp", std::process::id()));
         std::fs::write(&tmp, buf)?;
         std::fs::rename(&tmp, path)?;
         Ok(())
@@ -238,9 +238,6 @@ fn decode_obligation(line: &str) -> Option<ObligationRecord> {
     let end = end_s.parse::<usize>().ok()?;
     let status = match *status_s {
         "proved" => ObligationStatus::Proved,
-        "refuted" => ObligationStatus::Refuted,
-        "unknown" => ObligationStatus::Unknown,
-        "unsupported" => ObligationStatus::Unsupported,
         _ => return None,
     };
     let executability = match *exec_s {
@@ -698,6 +695,8 @@ fn hash_function(h: &mut Sha256, f: &VerificationFunction) {
 }
 
 fn hash_constant(h: &mut Sha256, c: &VerificationConstant) {
+    hash_span(h, c.span);
+    h.field(&[u8::from(c.needs_verification)]);
     h.text(&c.name);
     hash_locals(h, &c.locals);
     hash_type(h, &c.type_);
@@ -726,6 +725,7 @@ fn hash_locals(h: &mut Sha256, locals: &[VerificationLocal]) {
     h.field(&(locals.len() as u64).to_le_bytes());
     for l in locals {
         h.field(&l.id.0.to_le_bytes());
+        hash_span(h, l.span);
         h.text(&l.name);
         hash_type(h, &l.type_);
     }
@@ -753,6 +753,14 @@ fn hash_clause(h: &mut Sha256, c: &VerificationClause) {
 }
 
 fn hash_recurse(h: &mut Sha256, r: &VerificationRecurseClause) {
+    hash_span(h, r.span);
+    match &r.name {
+        Some(name) => {
+            h.field(&[1]);
+            h.text(name);
+        }
+        None => h.field(&[0]),
+    }
     h.text(&format!("{:?}", r.direction));
     hash_expr(h, &r.expression);
 }
@@ -878,6 +886,7 @@ fn hash_pattern(h: &mut Sha256, pat: &VerificationPattern) {
 }
 
 fn hash_expr(h: &mut Sha256, expr: &VerificationExpression) {
+    hash_span(h, expr.span);
     hash_type(h, &expr.type_);
     match &expr.kind {
         VerificationExpressionKind::Literal(lit) => {

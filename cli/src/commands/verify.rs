@@ -43,6 +43,7 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
         .collect();
     let mut all_diags = Diagnostics::new();
     let mut verified_files: HashSet<FileId> = HashSet::new();
+    let mut untrusted_callees: HashSet<(FileId, String)> = HashSet::new();
     let mut audited_proof_targets: HashSet<TargetId> = HashSet::new();
     let mut report = VerificationReport::default();
 
@@ -74,27 +75,41 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
         if analysis.diagnostics.has_errors() {
             continue;
         }
-        let files: Vec<FileId> = analysis
+        let all_unit_files: Vec<FileId> = analysis
             .loaded
             .modules
             .iter()
-            .filter(|m| {
-                !matches!(m.role, Role::Std | Role::Platform) && verified_files.insert(m.file)
-            })
+            .filter(|m| !matches!(m.role, Role::Std | Role::Platform))
             .map(|m| m.file)
             .collect();
-        let r = run_verify(&analysis.checked, &files, vcache.as_mut(), &mut all_diags);
+        let files: Vec<FileId> = all_unit_files
+            .iter()
+            .copied()
+            .filter(|f| verified_files.insert(*f))
+            .collect();
+        let mut unit_diags = Diagnostics::new();
+        let r = run_verify(
+            &analysis.checked,
+            &files,
+            vcache.as_mut(),
+            &mut untrusted_callees,
+            &mut unit_diags,
+        );
+        let unit_failed = unit_diags.has_errors() || r.has_unproved();
+        all_diags.extend(unit_diags.items);
         report.extend(r);
-        match (args.flags.lean, all_diags.has_errors()) {
+        match (args.flags.lean, unit_failed) {
             (true, false) => {
+                let mut lean_diags = Diagnostics::new();
                 let lean_report = run_lean_export(
                     &session.workspace,
                     unit.target,
                     &analysis.checked,
-                    &files,
+                    &all_unit_files,
                     &mut audited_proof_targets,
-                    &mut all_diags,
+                    &mut lean_diags,
                 );
+                all_diags.extend(lean_diags.items);
                 report.extend(lean_report);
             }
             _ => {}
@@ -106,12 +121,8 @@ pub fn command_verify(args: &arguments::Args) -> i32 {
     }
 
     if args.flags.json {
-        match (
-            all_diags.has_errors(),
-            report.obligations.is_empty(),
-            report.lean_audit.is_none(),
-        ) {
-            (true, true, true) => {
+        match (all_diags.has_errors(), report.has_unproved()) {
+            (true, false) => {
                 let _ = session.print(&all_diags);
             }
             _ => {}
@@ -138,11 +149,18 @@ fn run_verify(
     checked: &buri_semantics::compiler::semantics::resolve::Checked,
     files: &[FileId],
     cache: Option<&mut VerifyCache>,
+    untrusted: &mut HashSet<(FileId, String)>,
     diagnostics: &mut Diagnostics,
 ) -> VerificationReport {
     match cache {
-        Some(c) => buri_verify::verify_files_cached(checked, files, c, diagnostics),
-        None => buri_verify::verify_files(checked, files, diagnostics),
+        Some(c) => buri_verify::verify_files_cached_with_untrusted(
+            checked,
+            files,
+            c,
+            untrusted,
+            diagnostics,
+        ),
+        None => buri_verify::verify_files_with_untrusted(checked, files, untrusted, diagnostics),
     }
 }
 
@@ -258,7 +276,21 @@ fn run_lean_export(
     let mut audit_decls = Vec::new();
     let mut overall_status = LeanAuditStatus::Verified;
 
-    let lean_dir = crate::build::cache::dir_for(&workspace.root).join("verify-lean");
+    let safe_prefix: String = target_label
+        .chars()
+        .map(|c| match c.is_ascii_alphanumeric() {
+            true => c,
+            false => '_',
+        })
+        .collect();
+    let label_hash: String = hash_bytes(target_label.as_bytes())
+        .chars()
+        .take(12)
+        .collect();
+    let safe_target_dir = format!("{safe_prefix}_{label_hash}");
+    let lean_dir = crate::build::cache::dir_for(&workspace.root)
+        .join("verify-lean")
+        .join(safe_target_dir);
     match write_lean_files(&lean_dir, &exported) {
         Ok(()) => {}
         Err(err) => {

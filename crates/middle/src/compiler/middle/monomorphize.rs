@@ -5238,12 +5238,24 @@ fn base36(mut h: u64, digits: usize) -> String {
     out
 }
 
-fn expr_is_proof_only(_tables: &Tables, expr: &typed::Expr) -> bool {
+fn expr_is_proof_only(tables: &Tables, expr: &typed::Expr) -> bool {
     let mut found = false;
-    typed::walk(expr, &mut |e| {
-        if matches!(&e.kind, ExprKind::Forall(_) | ExprKind::Old(_)) {
+    typed::walk(expr, &mut |e| match &e.kind {
+        ExprKind::Forall(_) | ExprKind::Old(_) => {
             found = true;
         }
+        ExprKind::CallFn { func, args } => {
+            let info = tables.fn_info(func.id);
+            let has_ghost_unit_ctx = info
+                .params
+                .iter()
+                .zip(args.iter())
+                .any(|(p, a)| p.role == ParamRole::Ctx && matches!(a.kind, ExprKind::Unit));
+            if has_ghost_unit_ctx {
+                found = true;
+            }
+        }
+        _ => {}
     });
     found
 }

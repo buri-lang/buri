@@ -1619,4 +1619,46 @@ export fn putKey<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, k: Str, v: Int):
             "truncated ensures[0] ({mode}) must preserve proved per-path diagnostics and unknown omitted-path entry:\n{json}"
         );
     }
+
+    // 6. Workstream 5 cross-unit trust propagation: if //lib fails `broken`,
+    //    //app calling `broken` must NOT assume `broken`'s ensures or cache `caller` as Proved.
+    let cross_unit = Scratch::new("ws5-cross-unit-untrusted");
+    cross_unit.write(
+        "lib/BUILD.buri",
+        "library {\n    sources: []\n    visibility: [\"//app\"]\n}\n",
+    );
+    cross_unit.write(
+        "lib/lib.buri",
+        "export fn broken(x: Int): Int ensures (return > 0) { -1 }\n",
+    );
+    cross_unit.write(
+        "app/BUILD.buri",
+        "library {\n    sources: []\n    dependencies: [\"//lib\"]\n}\n",
+    );
+    cross_unit.write(
+        "app/lib.buri",
+        "from \"//lib\" import { broken };\nexport fn caller(x: Int): Int ensures (return > 0) { broken(x) }\n",
+    );
+    for mode in ["cold", "repeat"] {
+        let out = cross_unit.buri(&["verify", "--json", "//lib", "//app"]);
+        assert!(
+            !out.status.success(),
+            "cross-unit failed callee ({mode}) must fail verification"
+        );
+        let json = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        let (_, after_caller) = json
+            .split_once("caller::contract::postcondition (`ensures[0]`) of `caller`")
+            .unwrap_or_else(|| {
+                panic!("expected caller ensures[0] in JSON ({mode}):\nstdout:\n{json}\nstderr:\n{stderr}")
+            });
+        let caller_header = after_caller
+            .split_once("\"file\":")
+            .map(|(h, _)| h)
+            .unwrap_or(after_caller);
+        assert!(
+            !caller_header.contains("\"status\":\"proved\""),
+            "downstream caller ({mode}) must NOT assume broken upstream callee or cache as proved:\n{json}"
+        );
+    }
 }

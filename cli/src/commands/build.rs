@@ -221,11 +221,20 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                         if release && !diagnostics.has_errors() {
                             let files: Vec<_> =
                                 share.modules(&shared.analysis).map(|m| m.file).collect();
-                            let _ = buri_verify::verify_files(
+                            let vreport = buri_verify::verify_files(
                                 &shared.analysis.checked,
                                 &files,
                                 &mut diagnostics,
                             );
+                            if vreport.has_unproved() && !diagnostics.has_errors() {
+                                diagnostics.push(
+                                    crate::diagnostics::Diagnostic::error(
+                                        crate::diagnostics::Span::NONE,
+                                        "release build failed: verification report has unproved obligations",
+                                    )
+                                    .with_code("verification-failed"),
+                                );
+                            }
                         }
                         if diagnostics.items.is_empty() {
                             actions::record_clean_share(
@@ -246,7 +255,17 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                         );
                         let mut verify_diags = crate::diagnostics::Diagnostics::new();
                         if release && !analysis.diagnostics.has_errors() {
-                            let _ = buri_verify::verify_all(&analysis.checked, &mut verify_diags);
+                            let vreport =
+                                buri_verify::verify_all(&analysis.checked, &mut verify_diags);
+                            if vreport.has_unproved() && !verify_diags.has_errors() {
+                                verify_diags.push(
+                                    crate::diagnostics::Diagnostic::error(
+                                        crate::diagnostics::Span::NONE,
+                                        "release build failed: verification report has unproved obligations",
+                                    )
+                                    .with_code("verification-failed"),
+                                );
+                            }
                         }
                         if analysis.diagnostics.items.is_empty() && verify_diags.items.is_empty() {
                             actions::record_clean_check(
