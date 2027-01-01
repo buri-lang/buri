@@ -1098,7 +1098,8 @@ impl<'a> FunctionVerifier<'a> {
             }
             VerificationType::Array(_) => {
                 let len = Term::App(SYMBOL_LEN, vec![term.clone()]);
-                solver.assume(Fact::Le(Term::Const(0), len));
+                solver.assume(Fact::Le(Term::Const(0), len.clone()));
+                solver.assume(Fact::Le(len, Term::Const(i64::MAX as i128)));
                 true
             }
             VerificationType::Constructed { constructor, .. } => {
