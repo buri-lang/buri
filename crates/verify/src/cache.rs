@@ -657,6 +657,7 @@ fn hash_function(h: &mut Sha256, f: &VerificationFunction) {
     h.field(&[
         u8::from(f.is_trait_implementation),
         u8::from(f.is_stdlib),
+        u8::from(f.is_pure),
         u8::from(f.needs_verification),
     ]);
     h.field(&(f.parameters.len() as u64).to_le_bytes());
@@ -1076,8 +1077,13 @@ fn hash_expr(h: &mut Sha256, expr: &VerificationExpression) {
                     receiver_type,
                     type_arguments,
                     structural_equality,
+                    reflexive_equality,
                 } => {
-                    h.field(&[3, u8::from(*structural_equality)]);
+                    h.field(&[
+                        3,
+                        u8::from(*structural_equality),
+                        u8::from(*reflexive_equality),
+                    ]);
                     h.field(&(trait_id.index() as u64).to_le_bytes());
                     h.field(&(method.index() as u64).to_le_bytes());
                     hash_type(h, receiver_type);

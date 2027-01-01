@@ -566,6 +566,9 @@ fn prim_op(op: PrimOp, prim: Prim, a: &Value, b: &Value) -> Option<Value> {
                 PrimOp::Mul => narrow(prim, x * y),
                 PrimOp::Div => narrow(prim, x / y),
                 PrimOp::Rem => narrow(prim, x % y),
+                // SPEC 7.2: Float equality is reflexive (`NaN == NaN` is true, `-0.0 == 0.0` is true).
+                PrimOp::Eq => Some(Value::Bool((x == y) | (x.is_nan() & y.is_nan()))),
+                PrimOp::Ne => Some(Value::Bool(!((x == y) | (x.is_nan() & y.is_nan())))),
                 _ => compare(op, &x, &y),
             }
         }
@@ -672,5 +675,39 @@ mod tests {
             unary_op(UnaryOp::BitNot, Scalar::U16, &Value::Int(0)),
             Some(Value::Int(65_535))
         ));
+    }
+
+    #[test]
+    fn float_equality_follows_spec_7_2() {
+        let nan = Value::Float(f64::NAN);
+        let pos_zero = Value::Float(0.0);
+        let neg_zero = Value::Float(-0.0);
+        let one = Value::Float(1.0);
+        for prim in [Prim::F32, Prim::F64] {
+            assert!(matches!(
+                prim_op(PrimOp::Eq, prim, &nan, &nan),
+                Some(Value::Bool(true))
+            ));
+            assert!(matches!(
+                prim_op(PrimOp::Ne, prim, &nan, &nan),
+                Some(Value::Bool(false))
+            ));
+            assert!(matches!(
+                prim_op(PrimOp::Eq, prim, &neg_zero, &pos_zero),
+                Some(Value::Bool(true))
+            ));
+            assert!(matches!(
+                prim_op(PrimOp::Ne, prim, &neg_zero, &pos_zero),
+                Some(Value::Bool(false))
+            ));
+            assert!(matches!(
+                prim_op(PrimOp::Eq, prim, &nan, &one),
+                Some(Value::Bool(false))
+            ));
+            assert!(matches!(
+                prim_op(PrimOp::Ne, prim, &nan, &one),
+                Some(Value::Bool(true))
+            ));
+        }
     }
 }
