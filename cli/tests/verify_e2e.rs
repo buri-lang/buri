@@ -793,16 +793,10 @@ export fn main(_host: NodeHost): Result<(), Str> {
     lean_bad.write("lib/m/BUILD.buri", "library {}\n");
     lean_bad.write(
         "lib/m/lib.buri",
-        r#"from "core/fs" import * as fs;
-from "core/fs" import { FileSystemWrite };
-from "core/io" import { IoError };
-from "core/path" import { Path };
-from "platform/effect" import { Allocator };
-export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), IoError>
+        r#"export fn save(): Int
     onCrash (true)
 {
-    let _ = fs.writeText(ctx, file, "ok").ignore();
-    fs.sync(ctx, file)
+    0
 }
 "#,
     );
