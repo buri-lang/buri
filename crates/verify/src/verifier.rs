@@ -8,7 +8,7 @@
 //! - Every assumption enters through explicit, locally auditable choke points.
 //! - Path explosion fails closed instead of silently dropping paths.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::{Diagnostic, Diagnostics, FileId, Span};
 use buri_semantics::compiler::semantics::resolve::Checked;
@@ -233,7 +233,12 @@ pub fn verify_program_with_cache(
         }
     }
 
-    for (&function_id, func) in &program.functions {
+    let mut untrusted_callees: HashSet<FnId> = HashSet::new();
+    for &function_id in &cycles.verification_order {
+        let func = match program.functions.get(&function_id) {
+            Some(func) => func,
+            None => continue,
+        };
         if !func.needs_verification {
             continue;
         }
@@ -259,19 +264,27 @@ pub fn verify_program_with_cache(
             program,
             &cycles,
             &durability_summary,
+            &untrusted_callees,
             Some(function_id),
             &func.name,
             option_con,
             result_con,
         );
         verifier.verify_function(func, diagnostics);
-        match (verifier.had_failure, cache.as_deref_mut(), digest) {
-            (false, Some(c), Some(d)) => {
-                c.insert(d, verifier.obligations.clone());
+        let had_failure = verifier.had_failure;
+        let obligations = verifier.obligations;
+        match had_failure {
+            true => {
+                untrusted_callees.insert(function_id);
             }
-            _ => {}
+            false => match (cache.as_deref_mut(), digest) {
+                (Some(c), Some(d)) => {
+                    c.insert(d, obligations.clone());
+                }
+                _ => {}
+            },
         }
-        report.obligations.extend(verifier.obligations);
+        report.obligations.extend(obligations);
     }
 
     for (&const_id, constant) in &program.constants {
@@ -303,6 +316,7 @@ pub fn verify_program_with_cache(
             program,
             &cycles,
             &durability_summary,
+            &untrusted_callees,
             None,
             &constant.name,
             option_con,
@@ -379,6 +393,7 @@ struct FunctionVerifier<'a> {
     program: &'a VerificationProgram,
     cycles: &'a CycleAnalysis,
     durability_summary: &'a DurabilitySummary,
+    untrusted_callees: &'a HashSet<FnId>,
     current_function: Option<FnId>,
     item_name: String,
     option_con: Option<TyConId>,
@@ -391,10 +406,12 @@ struct FunctionVerifier<'a> {
 }
 
 impl<'a> FunctionVerifier<'a> {
+    #[allow(clippy::too_many_arguments)]
     fn new(
         program: &'a VerificationProgram,
         cycles: &'a CycleAnalysis,
         durability_summary: &'a DurabilitySummary,
+        untrusted_callees: &'a HashSet<FnId>,
         current_function: Option<FnId>,
         item_name: &str,
         option_con: Option<TyConId>,
@@ -404,6 +421,7 @@ impl<'a> FunctionVerifier<'a> {
             program,
             cycles,
             durability_summary,
+            untrusted_callees,
             current_function,
             item_name: item_name.to_string(),
             option_con,
@@ -571,18 +589,13 @@ impl<'a> FunctionVerifier<'a> {
 
         let results =
             self.eval_expression(body, initial_state, &entry_env, Some(func), diagnostics);
+        let limit_label = format!(
+            "path limit ({MAX_PATHS}) exceeded while verifying `{}`; simplify branching",
+            func.name
+        );
         match results.truncated {
             true => {
-                self.record_fail(
-                    diagnostics,
-                    func.span,
-                    &format!(
-                        "path limit ({MAX_PATHS}) exceeded while verifying `{}`; simplify branching",
-                        func.name
-                    ),
-                    None,
-                    None,
-                );
+                self.record_fail(diagnostics, func.span, &limit_label, None, None);
             }
             false => {}
         }
@@ -707,6 +720,42 @@ impl<'a> FunctionVerifier<'a> {
                     diagnostics,
                 );
             }
+        }
+        match results.truncated {
+            true => self.propagate_path_truncation(&limit_label, func.span),
+            false => {}
+        }
+    }
+
+    /// When symbolic execution hit `MAX_PATHS`, append an `Unknown` omitted-path
+    /// record for every distinct obligation checked on this item so `report.rs`
+    /// never aggregates partial coverage as `Proved` (while preserving explored
+    /// per-path diagnostics and letting any concrete `Refuted` counterexample win).
+    fn propagate_path_truncation(&mut self, limit_label: &str, limit_span: Span) {
+        let mut seen: Vec<(&'static str, String, Span, Executability)> = Vec::new();
+        for ob in &self.obligations {
+            match (ob.span == limit_span, ob.label == limit_label) {
+                (true, true) => continue,
+                _ => {}
+            }
+            let key = (ob.kind, ob.label.clone(), ob.span, ob.executability);
+            match seen.contains(&key) {
+                true => {}
+                false => seen.push(key),
+            }
+        }
+        for (kind, label, span, executability) in seen {
+            self.obligations.push(ObligationRecord {
+                item: self.item_name.clone(),
+                kind,
+                label,
+                engine: "builtin",
+                status: ObligationStatus::Unknown,
+                executability,
+                span,
+                counterexample: None,
+                assumptions: vec!["path_limit_exceeded".to_string()],
+            });
         }
     }
 
@@ -903,18 +952,14 @@ impl<'a> FunctionVerifier<'a> {
         let dummy_env = Environment::default();
         let results =
             self.eval_expression(&constant.body, initial_state, &dummy_env, None, diagnostics);
+        let limit_label = format!(
+            "path limit ({MAX_PATHS}) exceeded while verifying constant `{}`",
+            constant.name
+        );
         match results.truncated {
             true => {
-                self.record_fail(
-                    diagnostics,
-                    constant.span,
-                    &format!(
-                        "path limit ({MAX_PATHS}) exceeded while verifying constant `{}`",
-                        constant.name
-                    ),
-                    None,
-                    None,
-                );
+                self.record_fail(diagnostics, constant.span, &limit_label, None, None);
+                self.propagate_path_truncation(&limit_label, constant.span);
             }
             false => {}
         }
@@ -2326,10 +2371,14 @@ impl<'a> FunctionVerifier<'a> {
                     (true, true, false) => true,
                     _ => false,
                 };
-                let may_assume = match (has_trusted_impl, measured_self_ok) {
-                    (false, _) => false,
-                    (true, true) => true,
-                    (true, false) => self.current_function.is_none_or(|caller| {
+                let may_assume = match (
+                    has_trusted_impl,
+                    self.untrusted_callees.contains(function),
+                    measured_self_ok,
+                ) {
+                    (false, _, _) | (_, true, _) => false,
+                    (true, false, true) => true,
+                    (true, false, false) => self.current_function.is_none_or(|caller| {
                         self.cycles.can_assume_callee_contracts(caller, *function)
                     }),
                 };
@@ -4298,6 +4347,96 @@ export fn badEnqueue<C: Allocator>(ctx: C, pending: [Int], other: [Int], id: Int
         assert!(
             bad_list.has_errors(),
             "pushing onto a different list must NOT prove prefix preservation of `pending`"
+        );
+    }
+
+    #[test]
+    fn path_exhaustion_propagates_unknown_to_clauses_and_blocks_downstream_callers() {
+        // Exact Astra 0.3.103 repro: 7 independent boolean branches (128 paths > 64)
+        // where all 64 explored paths have `b0 == true` and return 0, while omitted
+        // paths have `b0 == false` and return 1.
+        let (diags, report) = verify_source(
+            r#"export fn actual(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): Int
+    ensures (return == 0)
+{
+    let _ = if (b0) { 1 } else { 0 };
+    let _ = if (b1) { 1 } else { 0 };
+    let _ = if (b2) { 1 } else { 0 };
+    let _ = if (b3) { 1 } else { 0 };
+    let _ = if (b4) { 1 } else { 0 };
+    let _ = if (b5) { 1 } else { 0 };
+    let _ = if (b6) { 1 } else { 0 };
+    if (b0) { 0 } else { 1 }
+}
+
+export fn caller(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): Int
+    ensures (return == 0)
+{
+    actual(b0, b1, b2, b3, b4, b5, b6)
+}
+"#,
+        );
+        assert!(diags.has_errors(), "truncated function must fail");
+        let actual_ensures: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.item == "actual" && o.label.contains("ensures[0]"))
+            .collect();
+        assert!(
+            actual_ensures
+                .iter()
+                .any(|o| o.status == ObligationStatus::Proved),
+            "explored per-path successes must be preserved as diagnostics"
+        );
+        let merged_actual = actual_ensures
+            .iter()
+            .fold(ObligationStatus::Proved, |acc, o| acc.merge(o.status));
+        assert_eq!(
+            merged_actual,
+            ObligationStatus::Unknown,
+            "truncated ensures[0] must aggregate to Unknown, never Proved"
+        );
+
+        let caller_ensures: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.item == "caller" && o.label.contains("ensures[0]"))
+            .collect();
+        assert!(
+            !caller_ensures.is_empty()
+                && caller_ensures
+                    .iter()
+                    .all(|o| o.status != ObligationStatus::Proved),
+            "downstream caller must NOT assume ensures of a truncated callee: {caller_ensures:?}"
+        );
+
+        // Counterexample precedence: if an explored path refutes `ensures[0]`,
+        // the aggregate must remain `Refuted` even when path exhaustion occurred.
+        let (_, refuted_report) = verify_source(
+            r#"export fn actualRefuted(x: Int, b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): Int
+    requires (0 <= x && x <= 10)
+    ensures (return == x)
+{
+    let _ = if (b0) { 1 } else { 0 };
+    let _ = if (b1) { 1 } else { 0 };
+    let _ = if (b2) { 1 } else { 0 };
+    let _ = if (b3) { 1 } else { 0 };
+    let _ = if (b4) { 1 } else { 0 };
+    let _ = if (b5) { 1 } else { 0 };
+    let _ = if (b6) { 1 } else { 0 };
+    if (b0) { x + 1 } else { x }
+}
+"#,
+        );
+        let merged_refuted = refuted_report
+            .obligations
+            .iter()
+            .filter(|o| o.item == "actualRefuted" && o.label.contains("ensures[0]"))
+            .fold(ObligationStatus::Proved, |acc, o| acc.merge(o.status));
+        assert_eq!(
+            merged_refuted,
+            ObligationStatus::Refuted,
+            "concrete counterexample must still refute a truncated clause"
         );
     }
 }

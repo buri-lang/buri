@@ -31,6 +31,8 @@ pub struct CycleAnalysis {
     may_not_terminate: HashSet<FnId>,
     /// Termination errors on contract-bearing cyclic functions.
     pub errors: Vec<CycleError>,
+    /// Functions in reverse-topological (callee-before-caller) order.
+    pub verification_order: Vec<FnId>,
 }
 
 /// One termination error reported on a cyclic contract-bearing function.
@@ -78,6 +80,9 @@ impl CycleAnalysis {
 
         let sccs = tarjan_sccs(&graph);
         let mut out = CycleAnalysis::default();
+        for scc in &sccs {
+            out.verification_order.extend(scc.iter().copied());
+        }
         for (scc_index, scc) in sccs.iter().enumerate() {
             for &fid in scc {
                 out.scc_of.insert(fid, scc_index);

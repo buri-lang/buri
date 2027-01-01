@@ -1575,4 +1575,48 @@ export fn putKey<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, k: Str, v: Int):
             && dup_json.contains("\"status\":\"refuted\""),
         "two unnamed ensures clauses must have distinct IDs and preserve both outcomes:\n{dup_json}"
     );
+
+    // 5. Astra 0.3.103 `path-limit` repro: exceeding MAX_PATHS must propagate
+    //    `unknown` to affected clauses (never top-level `proved`) while keeping
+    //    per-path diagnostics and blocking repeat-run caching.
+    let path_lim = Scratch::new("astra-path-limit");
+    path_lim.write("probe/BUILD.buri", "library { sources: [] }\n");
+    path_lim.write(
+        "probe/lib.buri",
+        r#"export fn actual(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6: Bool): Int ensures (return == 0) {
+    let _ = if (b0) { 1 } else { 0 };
+    let _ = if (b1) { 1 } else { 0 };
+    let _ = if (b2) { 1 } else { 0 };
+    let _ = if (b3) { 1 } else { 0 };
+    let _ = if (b4) { 1 } else { 0 };
+    let _ = if (b5) { 1 } else { 0 };
+    let _ = if (b6) { 1 } else { 0 };
+    if (b0) { 0 } else { 1 }
+}
+"#,
+    );
+    for mode in ["cold", "repeat"] {
+        let out = path_lim.buri(&["verify", "--json", "//probe"]);
+        assert!(
+            !out.status.success(),
+            "path-limit repro ({mode}) must fail verification"
+        );
+        let json = String::from_utf8_lossy(&out.stdout);
+        let (_, after_ensures) = json
+            .split_once("ensures[0]")
+            .expect("expected ensures[0] in JSON");
+        let (top_level_header, paths_body) = after_ensures
+            .split_once("\"paths\":[")
+            .expect("expected per-path diagnostics array on ensures[0]");
+        assert!(
+            top_level_header.contains("\"status\":\"unknown\"")
+                && !top_level_header.contains("\"status\":\"proved\""),
+            "truncated ensures[0] ({mode}) must aggregate to unknown, not proved:\n{json}"
+        );
+        assert!(
+            paths_body.contains("\"status\":\"proved\"")
+                && paths_body.contains("\"status\":\"unknown\""),
+            "truncated ensures[0] ({mode}) must preserve proved per-path diagnostics and unknown omitted-path entry:\n{json}"
+        );
+    }
 }
