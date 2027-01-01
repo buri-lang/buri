@@ -100,6 +100,22 @@ enum CollectionFrame {
     },
 }
 
+/// Maximum number of lazy disjunction case splits per proof obligation
+/// (`2^MAX_DISJUNCTION_SPLITS = 16` local solver branches, never multiplying
+/// the function's symbolic execution paths).
+const MAX_DISJUNCTION_SPLITS: usize = 4;
+
+/// An unresolved disjunction (`left || right`) assumed from a verified callee's
+/// `ensures` clause. Discharged lazily via unit resolution or bounded local case
+/// splitting only when a downstream proof obligation actually needs it.
+#[derive(Clone)]
+struct AssumedDisjunction {
+    left: VerificationExpression,
+    right: VerificationExpression,
+    environment: Environment,
+    entry_environment: Environment,
+}
+
 /// Path state during symbolic execution of one function or constant.
 #[derive(Clone)]
 struct PathState {
@@ -108,6 +124,7 @@ struct PathState {
     durability: DurabilityState,
     assumed_foralls: Vec<AssumedForall>,
     collection_frames: Vec<CollectionFrame>,
+    assumed_disjunctions: Vec<AssumedDisjunction>,
 }
 
 /// Bounded path collection that tracks truncation explicitly (fail closed).
@@ -585,6 +602,7 @@ impl<'a> FunctionVerifier<'a> {
             durability: DurabilityState::default(),
             assumed_foralls,
             collection_frames: Vec::new(),
+            assumed_disjunctions: Vec::new(),
         };
 
         let results =
@@ -691,6 +709,7 @@ impl<'a> FunctionVerifier<'a> {
                     &path_state.solver,
                     &path_state.assumed_foralls,
                     &path_state.collection_frames,
+                    &path_state.assumed_disjunctions,
                     ens,
                     post_scope,
                     &label,
@@ -948,6 +967,7 @@ impl<'a> FunctionVerifier<'a> {
             durability: DurabilityState::default(),
             assumed_foralls: Vec::new(),
             collection_frames: Vec::new(),
+            assumed_disjunctions: Vec::new(),
         };
         let dummy_env = Environment::default();
         let results =
@@ -1329,8 +1349,11 @@ impl<'a> FunctionVerifier<'a> {
                                 let inv_scope = EvaluationScope::new(&inv_env, Some(&inv_env));
                                 for inv in &struct_info.invariants {
                                     let label = format!("invariant of `{}`", struct_info.name);
-                                    self.prove_clause(
+                                    self.prove_clause_with_foralls(
                                         &ps.solver,
+                                        &ps.assumed_foralls,
+                                        &ps.collection_frames,
+                                        &ps.assumed_disjunctions,
                                         inv,
                                         inv_scope,
                                         &label,
@@ -1633,8 +1656,11 @@ impl<'a> FunctionVerifier<'a> {
                                         "postcondition (`ensures`) on `?` exit of `{}`",
                                         cfn.name
                                     );
-                                    self.prove_clause(
+                                    self.prove_clause_with_foralls(
                                         &early_ps.solver,
+                                        &early_ps.assumed_foralls,
+                                        &early_ps.collection_frames,
+                                        &early_ps.assumed_disjunctions,
                                         ens,
                                         post_scope,
                                         &label,
@@ -2331,6 +2357,7 @@ impl<'a> FunctionVerifier<'a> {
                         &ps.solver,
                         &ps.assumed_foralls,
                         &ps.collection_frames,
+                        &ps.assumed_disjunctions,
                         req,
                         callee_pre_scope,
                         &label,
@@ -2394,30 +2421,21 @@ impl<'a> FunctionVerifier<'a> {
                             None => callee_env.clone(),
                         };
                         // `entry` is strictly `callee_env`, NEVER the caller's `entry_env`!
-                        let callee_post_scope = EvaluationScope::new(&post_env, Some(&callee_env));
                         for ens in &callee_fn.ensures {
                             collect_assumed_foralls(
                                 &ens.expression,
                                 &post_env,
                                 &mut ps.assumed_foralls,
                             );
-                        }
-                        let mut truncated = false;
-                        let mut call_paths = vec![ps];
-                        for ens in &callee_fn.ensures {
-                            call_paths = self.assume_predicate_splitting(
-                                call_paths,
+                            self.assume_callee_predicate(
+                                &mut ps.solver,
+                                &mut ps.assumed_disjunctions,
                                 &ens.expression,
-                                callee_post_scope,
-                                &mut truncated,
+                                &post_env,
+                                &callee_env,
                             );
                         }
-                        let mut out = BoundedPaths::empty();
-                        out.truncated = truncated;
-                        for next_ps in call_paths {
-                            out.push(next_ps, res.clone());
-                        }
-                        out
+                        BoundedPaths::single(ps, res)
                     }
                     _ => BoundedPaths::single(ps, res),
                 }
@@ -2443,66 +2461,66 @@ impl<'a> FunctionVerifier<'a> {
         }
     }
 
-    /// Assume a pure predicate across a set of path states, splitting on disjunctions
-    /// (`a || b`) when neither disjunct is already falsified, bounded by `MAX_PATHS`.
-    fn assume_predicate_splitting(
+    /// Assume a callee's `ensures` predicate without splitting symbolic paths:
+    /// resolves disjunctions immediately via unit resolution when possible, and
+    /// otherwise records them as lazy [`AssumedDisjunction`] entries discharged
+    /// on demand only when a downstream proof obligation needs them.
+    fn assume_callee_predicate(
         &self,
-        paths: Vec<PathState>,
+        solver: &mut State,
+        assumed_disjunctions: &mut Vec<AssumedDisjunction>,
         expr: &VerificationExpression,
-        scope: EvaluationScope<'_>,
-        truncated: &mut bool,
-    ) -> Vec<PathState> {
+        post_env: &Environment,
+        entry_env: &Environment,
+    ) {
+        let scope = EvaluationScope::new(post_env, Some(entry_env));
         match &expr.kind {
             VerificationExpressionKind::And { left, right } => {
-                let after_left = self.assume_predicate_splitting(paths, left, scope, truncated);
-                self.assume_predicate_splitting(after_left, right, scope, truncated)
+                self.assume_callee_predicate(
+                    solver,
+                    assumed_disjunctions,
+                    left,
+                    post_env,
+                    entry_env,
+                );
+                self.assume_callee_predicate(
+                    solver,
+                    assumed_disjunctions,
+                    right,
+                    post_env,
+                    entry_env,
+                );
             }
             VerificationExpressionKind::Or { left, right } => {
-                let mut out = Vec::new();
-                for mut ps in paths {
-                    let left_false = self.prove_negated_predicate(&ps.solver, left, scope);
-                    let right_false = self.prove_negated_predicate(&ps.solver, right, scope);
-                    match (left_false, right_false) {
-                        (true, false) => {
-                            let mut next =
-                                self.assume_predicate_splitting(vec![ps], right, scope, truncated);
-                            out.append(&mut next);
-                        }
-                        (false, true) => {
-                            let mut next =
-                                self.assume_predicate_splitting(vec![ps], left, scope, truncated);
-                            out.append(&mut next);
-                        }
-                        (true, true) => {
-                            ps.solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
-                            out.push(ps);
-                        }
-                        (false, false) => {
-                            let right_ps = ps.clone();
-                            let left_paths =
-                                self.assume_predicate_splitting(vec![ps], left, scope, truncated);
-                            for lp in left_paths {
-                                match out.len() < MAX_PATHS {
-                                    true => out.push(lp),
-                                    false => *truncated = true,
-                                }
-                            }
-                            let right_paths = self.assume_predicate_splitting(
-                                vec![right_ps],
-                                right,
-                                scope,
-                                truncated,
-                            );
-                            for rp in right_paths {
-                                match out.len() < MAX_PATHS {
-                                    true => out.push(rp),
-                                    false => *truncated = true,
-                                }
-                            }
-                        }
+                let left_false = self.prove_negated_predicate(solver, left, scope);
+                let right_false = self.prove_negated_predicate(solver, right, scope);
+                match (left_false, right_false) {
+                    (true, false) => self.assume_callee_predicate(
+                        solver,
+                        assumed_disjunctions,
+                        right,
+                        post_env,
+                        entry_env,
+                    ),
+                    (false, true) => self.assume_callee_predicate(
+                        solver,
+                        assumed_disjunctions,
+                        left,
+                        post_env,
+                        entry_env,
+                    ),
+                    (true, true) => {
+                        solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                    }
+                    (false, false) => {
+                        assumed_disjunctions.push(AssumedDisjunction {
+                            left: (**left).clone(),
+                            right: (**right).clone(),
+                            environment: post_env.clone(),
+                            entry_environment: entry_env.clone(),
+                        });
                     }
                 }
-                out
             }
             VerificationExpressionKind::Literal(_)
             | VerificationExpressionKind::Variable(_)
@@ -2526,12 +2544,7 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Forall { .. }
             | VerificationExpressionKind::Old(_)
             | VerificationExpressionKind::Unsupported { .. } => {
-                let mut out = Vec::with_capacity(paths.len());
-                for mut ps in paths {
-                    let _ = self.assume_predicate(&mut ps.solver, expr, true, scope);
-                    out.push(ps);
-                }
-                out
+                let _ = self.assume_predicate(solver, expr, true, scope);
             }
         }
     }
@@ -2610,7 +2623,7 @@ impl<'a> FunctionVerifier<'a> {
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        self.prove_clause_with_foralls(solver, &[], &[], clause, scope, label, diagnostics);
+        self.prove_clause_with_foralls(solver, &[], &[], &[], clause, scope, label, diagnostics);
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2619,29 +2632,158 @@ impl<'a> FunctionVerifier<'a> {
         solver: &State,
         assumed_foralls: &[AssumedForall],
         collection_frames: &[CollectionFrame],
+        assumed_disjunctions: &[AssumedDisjunction],
         clause: &VerificationClause,
         scope: EvaluationScope<'_>,
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        if self.prove_predicate_with_foralls(
+        let proved = self.prove_with_disjunctions(
             solver,
             assumed_foralls,
             collection_frames,
+            assumed_disjunctions,
             &clause.expression,
             scope,
             0,
+        );
+        match proved {
+            true => self.record_pass(label, clause.name.as_deref(), clause.span),
+            false => {
+                let counterexample = self.try_counterexample(solver, &clause.expression, scope);
+                self.record_fail(
+                    diagnostics,
+                    clause.span,
+                    label,
+                    clause.name.as_deref(),
+                    counterexample,
+                );
+            }
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn prove_with_disjunctions(
+        &self,
+        solver: &State,
+        assumed_foralls: &[AssumedForall],
+        collection_frames: &[CollectionFrame],
+        assumed_disjunctions: &[AssumedDisjunction],
+        expr: &VerificationExpression,
+        scope: EvaluationScope<'_>,
+        split_depth: usize,
+    ) -> bool {
+        match self.prove_predicate_with_foralls(
+            solver,
+            assumed_foralls,
+            collection_frames,
+            expr,
+            scope,
+            0,
         ) {
-            self.record_pass(label, clause.name.as_deref(), clause.span);
-        } else {
-            let counterexample = self.try_counterexample(solver, &clause.expression, scope);
-            self.record_fail(
-                diagnostics,
-                clause.span,
-                label,
-                clause.name.as_deref(),
-                counterexample,
-            );
+            true => return true,
+            false => {}
+        }
+        match assumed_disjunctions.is_empty() {
+            true => return false,
+            false => {}
+        }
+        let mut unit_solver = solver.clone();
+        let mut remaining: Vec<AssumedDisjunction> = Vec::new();
+        let mut resolved_any = false;
+        for disj in assumed_disjunctions {
+            let dscope = EvaluationScope::new(&disj.environment, Some(&disj.entry_environment));
+            let left_false = self.prove_negated_predicate(&unit_solver, &disj.left, dscope);
+            let right_false = self.prove_negated_predicate(&unit_solver, &disj.right, dscope);
+            match (left_false, right_false) {
+                (true, false) => {
+                    resolved_any = true;
+                    self.assume_callee_predicate(
+                        &mut unit_solver,
+                        &mut remaining,
+                        &disj.right,
+                        &disj.environment,
+                        &disj.entry_environment,
+                    );
+                }
+                (false, true) => {
+                    resolved_any = true;
+                    self.assume_callee_predicate(
+                        &mut unit_solver,
+                        &mut remaining,
+                        &disj.left,
+                        &disj.environment,
+                        &disj.entry_environment,
+                    );
+                }
+                (true, true) => {
+                    unit_solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                    return true;
+                }
+                (false, false) => {
+                    remaining.push(disj.clone());
+                }
+            }
+        }
+        match resolved_any {
+            true => match self.prove_predicate_with_foralls(
+                &unit_solver,
+                assumed_foralls,
+                collection_frames,
+                expr,
+                scope,
+                0,
+            ) {
+                true => return true,
+                false => {}
+            },
+            false => {}
+        }
+        match (split_depth < MAX_DISJUNCTION_SPLITS, remaining.is_empty()) {
+            (true, false) => {
+                let last_idx = remaining.len().saturating_sub(1);
+                let chosen = remaining.remove(last_idx);
+                let mut left_solver = unit_solver.clone();
+                let mut left_rem = remaining.clone();
+                self.assume_callee_predicate(
+                    &mut left_solver,
+                    &mut left_rem,
+                    &chosen.left,
+                    &chosen.environment,
+                    &chosen.entry_environment,
+                );
+                match self.prove_with_disjunctions(
+                    &left_solver,
+                    assumed_foralls,
+                    collection_frames,
+                    &left_rem,
+                    expr,
+                    scope,
+                    split_depth.saturating_add(1),
+                ) {
+                    false => return false,
+                    true => {}
+                }
+                let mut right_solver = unit_solver;
+                let mut right_rem = remaining;
+                self.assume_callee_predicate(
+                    &mut right_solver,
+                    &mut right_rem,
+                    &chosen.right,
+                    &chosen.environment,
+                    &chosen.entry_environment,
+                );
+                self.prove_with_disjunctions(
+                    &right_solver,
+                    assumed_foralls,
+                    collection_frames,
+                    &right_rem,
+                    expr,
+                    scope,
+                    split_depth.saturating_add(1),
+                )
+            }
+            _ => false,
         }
     }
 
@@ -4437,6 +4579,51 @@ export fn caller(b0: Bool, b1: Bool, b2: Bool, b3: Bool, b4: Bool, b5: Bool, b6:
             merged_refuted,
             ObligationStatus::Refuted,
             "concrete counterexample must still refute a truncated clause"
+        );
+    }
+
+    #[test]
+    fn lazy_disjunctions_avoid_path_explosion_across_many_helper_calls() {
+        // 8 calls to a disjunctive helper would create 2^8 = 256 > 64 paths under
+        // eager call-site splitting. Lazy disjunctions verify in 1 symbolic path.
+        let (ok, report) = verify_source(
+            r#"export fn floorAfter(cur: Int, req: Int, lim: Int): Int
+    requires (cur >= 0)
+    requires (req >= 0)
+    requires (lim >= 0)
+    ensures ((req <= lim && return == cur) || (req > lim && return == req))
+{
+    if (req <= lim) { cur } else { req }
+}
+export fn eightCalls(a: Int, b: Int, lim: Int): Int
+    requires (a >= 0 && b >= 0 && lim >= 0)
+    ensures ((b <= lim && return == a) || (b > lim && return == b))
+{
+    let _ = floorAfter(a, b, lim);
+    let _ = floorAfter(a, b, lim);
+    let _ = floorAfter(a, b, lim);
+    let _ = floorAfter(a, b, lim);
+    let _ = floorAfter(a, b, lim);
+    let _ = floorAfter(a, b, lim);
+    let _ = floorAfter(a, b, lim);
+    floorAfter(a, b, lim)
+}
+"#,
+        );
+        assert!(
+            !ok.has_errors(),
+            "8 disjunctive helper calls must verify without hitting MAX_PATHS: {:?}",
+            ok.items
+        );
+        let eight_ensures: Vec<_> = report
+            .obligations
+            .iter()
+            .filter(|o| o.item == "eightCalls" && o.label.contains("ensures[0]"))
+            .collect();
+        assert_eq!(
+            eight_ensures.len(),
+            1,
+            "eightCalls must execute in 1 symbolic path (no eager path multiplication)"
         );
     }
 }
