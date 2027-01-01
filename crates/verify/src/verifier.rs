@@ -205,7 +205,21 @@ pub fn verify_program_with_cache(
     program: &VerificationProgram,
     checked: &Checked,
     files: Option<&[FileId]>,
+    cache: Option<&mut crate::cache::VerifyCache>,
+    diagnostics: &mut Diagnostics,
+) -> VerificationReport {
+    verify_program_with_cache_and_untrusted(program, checked, files, cache, None, diagnostics)
+}
+
+/// Verify `program` with optional dev cache and cross-unit `untrusted_callees`
+/// (`(FileId, fn_name)`) so failed or truncated upstream callees cannot be
+/// assumed or cached as `Proved` in downstream units.
+pub fn verify_program_with_cache_and_untrusted(
+    program: &VerificationProgram,
+    checked: &Checked,
+    files: Option<&[FileId]>,
     mut cache: Option<&mut crate::cache::VerifyCache>,
+    mut cross_unit_untrusted: Option<&mut HashSet<(FileId, String)>>,
     diagnostics: &mut Diagnostics,
 ) -> VerificationReport {
     let cycles = CycleAnalysis::analyze(program, checked);
@@ -228,7 +242,18 @@ pub fn verify_program_with_cache(
     let durability_summary = DurabilitySummary::compute(program, result_con);
     let mut report = VerificationReport::default();
 
+    let mut untrusted_callees: HashSet<FnId> = HashSet::new();
     for err in &cycles.errors {
+        untrusted_callees.insert(err.function);
+        match (
+            program.functions.get(&err.function),
+            cross_unit_untrusted.as_deref_mut(),
+        ) {
+            (Some(f), Some(cu)) => {
+                cu.insert((f.span.file, f.name.clone()));
+            }
+            _ => {}
+        }
         match files.is_none_or(|fs| fs.contains(&err.span.file)) {
             true => {
                 emit_failure(diagnostics, err.span, &err.message, None);
@@ -252,7 +277,21 @@ pub fn verify_program_with_cache(
         }
     }
 
-    let mut untrusted_callees: HashSet<FnId> = HashSet::new();
+    // Seed local `untrusted_callees` from any cross-unit failed/truncated functions.
+    match cross_unit_untrusted.as_deref() {
+        Some(cu) => {
+            for (&fid, func) in &program.functions {
+                match cu.contains(&(func.span.file, func.name.clone())) {
+                    true => {
+                        untrusted_callees.insert(fid);
+                    }
+                    false => {}
+                }
+            }
+        }
+        None => {}
+    }
+
     for &function_id in &cycles.verification_order {
         let func = match program.functions.get(&function_id) {
             Some(func) => func,
@@ -266,9 +305,11 @@ pub fn verify_program_with_cache(
                 continue;
             }
         }
-        let digest = cache
-            .as_ref()
-            .map(|_| crate::cache::function_digest(program, function_id));
+        let has_cycle_err = untrusted_callees.contains(&function_id);
+        let digest = match (cache.as_ref(), has_cycle_err) {
+            (Some(_), false) => Some(crate::cache::function_digest(program, function_id)),
+            _ => None,
+        };
         match (cache.as_deref(), digest.as_deref()) {
             (Some(c), Some(d)) => match c.get(d) {
                 Some(cached) => {
@@ -295,9 +336,15 @@ pub fn verify_program_with_cache(
         match had_failure {
             true => {
                 untrusted_callees.insert(function_id);
+                match cross_unit_untrusted.as_deref_mut() {
+                    Some(cu) => {
+                        cu.insert((func.span.file, func.name.clone()));
+                    }
+                    None => {}
+                }
             }
-            false => match (cache.as_deref_mut(), digest) {
-                (Some(c), Some(d)) => {
+            false => match (has_cycle_err, cache.as_deref_mut(), digest) {
+                (false, Some(c), Some(d)) => {
                     c.insert(d, obligations.clone());
                 }
                 _ => {}
@@ -2599,9 +2646,10 @@ impl<'a> FunctionVerifier<'a> {
                 ) {
                     (false, _, _) | (_, true, _) => false,
                     (true, false, true) => true,
-                    (true, false, false) => self.current_function.is_none_or(|caller| {
-                        self.cycles.can_assume_callee_contracts(caller, *function)
-                    }),
+                    (true, false, false) => match self.current_function {
+                        Some(caller) => self.cycles.can_assume_callee_contracts(caller, *function),
+                        None => !self.cycles.is_unmeasured(*function),
+                    },
                 };
                 // Update durability state for direct callee: if callee may leave
                 // dirty writes (or is circular with caller), fail closed.

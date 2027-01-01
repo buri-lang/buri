@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use buri_diagnostics::diagnostics::Span;
 use buri_semantics::compiler::semantics::resolve::Checked;
-use buri_semantics::compiler::semantics::types::{FnId, MethodId, TraitId, TyConId};
+use buri_semantics::compiler::semantics::types::{ConstId, FnId, MethodId, TraitId, TyConId};
 use buri_syntax::parsing::tree::RecurseDir;
 
 use crate::ir::{
@@ -51,8 +51,16 @@ impl CycleAnalysis {
         let mut graph: BTreeMap<FnId, CallEdges> = BTreeMap::new();
         for (&fid, func) in &program.functions {
             let mut edges = CallEdges::default();
+            let mut visited_consts = HashSet::new();
             if let Some(body) = &func.body {
-                collect_expression_edges(body, false, &trait_impls, &mut edges);
+                collect_expression_edges(
+                    body,
+                    false,
+                    program,
+                    &trait_impls,
+                    &mut visited_consts,
+                    &mut edges,
+                );
             }
             for clause in func
                 .requires
@@ -61,10 +69,24 @@ impl CycleAnalysis {
                 .chain(func.on_crash.iter())
                 .chain(func.terminates.iter())
             {
-                collect_expression_edges(&clause.expression, true, &trait_impls, &mut edges);
+                collect_expression_edges(
+                    &clause.expression,
+                    true,
+                    program,
+                    &trait_impls,
+                    &mut visited_consts,
+                    &mut edges,
+                );
             }
             if let Some(rec) = &func.recurses {
-                collect_expression_edges(&rec.expression, true, &trait_impls, &mut edges);
+                collect_expression_edges(
+                    &rec.expression,
+                    true,
+                    program,
+                    &trait_impls,
+                    &mut visited_consts,
+                    &mut edges,
+                );
             }
             // Include struct invariants and transitions on parameter/return types.
             for ty in func
@@ -171,11 +193,12 @@ impl CycleAnalysis {
     /// True only when `caller` may soundly assume `callee`'s `ensures` / `transition`
     /// clauses without risking circular (ex-falso) reasoning.
     pub fn can_assume_callee_contracts(&self, caller: FnId, callee: FnId) -> bool {
-        if self.is_unmeasured(callee) {
-            return false;
-        }
-        match (caller == callee, self.same_cycle(caller, callee)) {
-            (false, false) => true,
+        match (
+            self.is_unmeasured(callee),
+            caller == callee,
+            self.same_cycle(caller, callee),
+        ) {
+            (false, false, false) => true,
             _ => false,
         }
     }
@@ -229,19 +252,43 @@ fn collect_type_contract_edges_inner(
                 collect_type_contract_edges_inner(arg, program, trait_impls, visited, edges);
             }
             if visited.insert(*constructor) {
-                if let Some(s) = program.structs.get(constructor) {
-                    for clause in s.invariants.iter().chain(s.transitions.iter()) {
-                        collect_expression_edges(&clause.expression, true, trait_impls, edges);
+                match program.structs.get(constructor) {
+                    Some(s) => {
+                        let mut visited_consts = HashSet::new();
+                        for clause in s.invariants.iter().chain(s.transitions.iter()) {
+                            collect_expression_edges(
+                                &clause.expression,
+                                true,
+                                program,
+                                trait_impls,
+                                &mut visited_consts,
+                                edges,
+                            );
+                        }
+                        for field_ty in &s.field_types {
+                            collect_type_contract_edges_inner(
+                                field_ty,
+                                program,
+                                trait_impls,
+                                visited,
+                                edges,
+                            );
+                        }
                     }
-                    for field_ty in &s.field_types {
-                        collect_type_contract_edges_inner(
-                            field_ty,
-                            program,
-                            trait_impls,
-                            visited,
-                            edges,
-                        );
-                    }
+                    None => match program.enum_payload_types.get(constructor) {
+                        Some(payloads) => {
+                            for pty in payloads {
+                                collect_type_contract_edges_inner(
+                                    pty,
+                                    program,
+                                    trait_impls,
+                                    visited,
+                                    edges,
+                                );
+                            }
+                        }
+                        None => {}
+                    },
                 }
             }
         }
@@ -278,23 +325,47 @@ fn collect_type_contract_edges_inner(
 fn collect_expression_edges(
     expr: &VerificationExpression,
     unverified_context: bool,
+    program: &VerificationProgram,
     trait_impls: &HashMap<(TraitId, MethodId), Vec<FnId>>,
+    visited_consts: &mut HashSet<ConstId>,
     edges: &mut CallEdges,
 ) {
     match &expr.kind {
         VerificationExpressionKind::Literal(_)
         | VerificationExpressionKind::Variable(_)
-        | VerificationExpressionKind::Constant(_)
         | VerificationExpressionKind::Unsupported { .. } => {}
+        VerificationExpressionKind::Constant(const_id) => match visited_consts.insert(*const_id) {
+            true => match program.constants.get(const_id) {
+                Some(c) => {
+                    collect_expression_edges(
+                        &c.body,
+                        true,
+                        program,
+                        trait_impls,
+                        visited_consts,
+                        edges,
+                    );
+                }
+                None => {}
+            },
+            false => {}
+        },
         VerificationExpressionKind::FunctionReference { function, .. } => {
             edges.unverified.insert(*function);
         }
         VerificationExpressionKind::Lambda { body, .. } => {
-            collect_expression_edges(body, true, trait_impls, edges);
+            collect_expression_edges(body, true, program, trait_impls, visited_consts, edges);
         }
         VerificationExpressionKind::Call { callee, arguments } => {
             for arg in arguments {
-                collect_expression_edges(arg, unverified_context, trait_impls, edges);
+                collect_expression_edges(
+                    arg,
+                    unverified_context,
+                    program,
+                    trait_impls,
+                    visited_consts,
+                    edges,
+                );
             }
             match callee {
                 VerificationCallee::Direct { function, .. }
@@ -323,43 +394,134 @@ fn collect_expression_edges(
             }
         }
         VerificationExpressionKind::Let { value, body, .. } => {
-            collect_expression_edges(value, unverified_context, trait_impls, edges);
-            collect_expression_edges(body, unverified_context, trait_impls, edges);
+            collect_expression_edges(
+                value,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
+            collect_expression_edges(
+                body,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
         }
         VerificationExpressionKind::If {
             condition,
             then_branch,
             else_branch,
         } => {
-            collect_expression_edges(condition, unverified_context, trait_impls, edges);
-            collect_expression_edges(then_branch, unverified_context, trait_impls, edges);
-            collect_expression_edges(else_branch, unverified_context, trait_impls, edges);
+            collect_expression_edges(
+                condition,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
+            collect_expression_edges(
+                then_branch,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
+            collect_expression_edges(
+                else_branch,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
         }
         VerificationExpressionKind::Match { scrutinee, arms } => {
-            collect_expression_edges(scrutinee, unverified_context, trait_impls, edges);
+            collect_expression_edges(
+                scrutinee,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
             for arm in arms {
                 if let Some(guard) = &arm.guard {
-                    collect_expression_edges(guard, unverified_context, trait_impls, edges);
+                    collect_expression_edges(
+                        guard,
+                        unverified_context,
+                        program,
+                        trait_impls,
+                        visited_consts,
+                        edges,
+                    );
                 }
-                collect_expression_edges(&arm.body, unverified_context, trait_impls, edges);
+                collect_expression_edges(
+                    &arm.body,
+                    unverified_context,
+                    program,
+                    trait_impls,
+                    visited_consts,
+                    edges,
+                );
             }
         }
         VerificationExpressionKind::And { left, right }
         | VerificationExpressionKind::Or { left, right } => {
-            collect_expression_edges(left, unverified_context, trait_impls, edges);
-            collect_expression_edges(right, unverified_context, trait_impls, edges);
+            collect_expression_edges(
+                left,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
+            collect_expression_edges(
+                right,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
         }
         VerificationExpressionKind::Try { base, .. }
         | VerificationExpressionKind::Unary { operand: base, .. }
         | VerificationExpressionKind::Field { base, .. }
         | VerificationExpressionKind::TupleIndex { base, .. }
         | VerificationExpressionKind::Old(base) => {
-            collect_expression_edges(base, unverified_context, trait_impls, edges);
+            collect_expression_edges(
+                base,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
+        }
+        VerificationExpressionKind::Struct {
+            fields: arguments, ..
+        } => {
+            // Include struct invariants/transitions (and generic type args) of
+            // anonymous intermediate constructions.
+            collect_type_contract_edges(&expr.type_, program, trait_impls, edges);
+            for arg in arguments {
+                collect_expression_edges(
+                    arg,
+                    unverified_context,
+                    program,
+                    trait_impls,
+                    visited_consts,
+                    edges,
+                );
+            }
         }
         VerificationExpressionKind::Primitive { arguments, .. }
-        | VerificationExpressionKind::Struct {
-            fields: arguments, ..
-        }
         | VerificationExpressionKind::Enum {
             fields: arguments, ..
         }
@@ -369,20 +531,41 @@ fn collect_expression_edges(
             ..
         } => {
             for arg in arguments {
-                collect_expression_edges(arg, unverified_context, trait_impls, edges);
+                collect_expression_edges(
+                    arg,
+                    unverified_context,
+                    program,
+                    trait_impls,
+                    visited_consts,
+                    edges,
+                );
             }
         }
         VerificationExpressionKind::Index { base, index, .. } => {
-            collect_expression_edges(base, unverified_context, trait_impls, edges);
-            collect_expression_edges(index, unverified_context, trait_impls, edges);
+            collect_expression_edges(
+                base,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
+            collect_expression_edges(
+                index,
+                unverified_context,
+                program,
+                trait_impls,
+                visited_consts,
+                edges,
+            );
         }
         VerificationExpressionKind::Forall {
             condition, body, ..
         } => {
             if let Some(cond) = condition {
-                collect_expression_edges(cond, true, trait_impls, edges);
+                collect_expression_edges(cond, true, program, trait_impls, visited_consts, edges);
             }
-            collect_expression_edges(body, true, trait_impls, edges);
+            collect_expression_edges(body, true, program, trait_impls, visited_consts, edges);
         }
     }
 }
@@ -458,6 +641,15 @@ fn function_needs_termination_proof(
 }
 
 fn type_has_transitions(ty: &VerificationType, program: &VerificationProgram) -> bool {
+    let mut visited = HashSet::new();
+    type_has_transitions_inner(ty, program, &mut visited)
+}
+
+fn type_has_transitions_inner(
+    ty: &VerificationType,
+    program: &VerificationProgram,
+    visited: &mut HashSet<TyConId>,
+) -> bool {
     match ty {
         VerificationType::Constructed {
             constructor,
@@ -469,25 +661,53 @@ fn type_has_transitions(ty: &VerificationType, program: &VerificationProgram) ->
                 .is_some_and(|s| !s.transitions.is_empty())
             {
                 true => true,
-                false => type_arguments
-                    .iter()
-                    .any(|a| type_has_transitions(a, program)),
+                false => {
+                    match type_arguments
+                        .iter()
+                        .any(|a| type_has_transitions_inner(a, program, visited))
+                    {
+                        true => return true,
+                        false => {}
+                    }
+                    match visited.insert(*constructor) {
+                        false => false,
+                        true => {
+                            let found = match program.structs.get(constructor) {
+                                Some(st) => st
+                                    .field_types
+                                    .iter()
+                                    .any(|f| type_has_transitions_inner(f, program, visited)),
+                                None => match program.enum_payload_types.get(constructor) {
+                                    Some(payloads) => payloads
+                                        .iter()
+                                        .any(|p| type_has_transitions_inner(p, program, visited)),
+                                    None => false,
+                                },
+                            };
+                            visited.remove(constructor);
+                            found
+                        }
+                    }
+                }
             }
         }
-        VerificationType::Tuple(elements) => {
-            elements.iter().any(|e| type_has_transitions(e, program))
-        }
-        VerificationType::Array(elem) => type_has_transitions(elem, program),
+        VerificationType::Tuple(elements) => elements
+            .iter()
+            .any(|e| type_has_transitions_inner(e, program, visited)),
+        VerificationType::Array(elem) => type_has_transitions_inner(elem, program, visited),
         VerificationType::Function {
             parameters,
             return_type,
-        } => match parameters.iter().any(|p| type_has_transitions(p, program)) {
+        } => match parameters
+            .iter()
+            .any(|p| type_has_transitions_inner(p, program, visited))
+        {
             true => true,
-            false => type_has_transitions(return_type, program),
+            false => type_has_transitions_inner(return_type, program, visited),
         },
         VerificationType::Context { type_arguments, .. } => type_arguments
             .iter()
-            .any(|a| type_has_transitions(a, program)),
+            .any(|a| type_has_transitions_inner(a, program, visited)),
         VerificationType::Primitive(_)
         | VerificationType::Parameter(_)
         | VerificationType::Unit

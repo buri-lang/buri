@@ -105,15 +105,53 @@ pub fn verify_files_cached(
     cache: &mut cache::VerifyCache,
     diagnostics: &mut Diagnostics,
 ) -> report::VerificationReport {
+    let mut untrusted = std::collections::HashSet::new();
+    verify_files_cached_with_untrusted(checked, files, cache, &mut untrusted, diagnostics)
+}
+
+/// Dev-only cached verification of `files`, sharing `untrusted_callees`
+/// (`(FileId, fn_name)`) across compilation units so failed or truncated upstream
+/// callees cannot be assumed or cached as `Proved` in downstream units.
+pub fn verify_files_cached_with_untrusted(
+    checked: &Checked,
+    files: &[FileId],
+    cache: &mut cache::VerifyCache,
+    untrusted: &mut std::collections::HashSet<(FileId, String)>,
+    diagnostics: &mut Diagnostics,
+) -> report::VerificationReport {
     match has_verification_work(checked, files) {
         false => report::VerificationReport::default(),
         true => {
             let program = lower::lower_program(checked);
-            verifier::verify_program_with_cache(
+            verifier::verify_program_with_cache_and_untrusted(
                 &program,
                 checked,
                 Some(files),
                 Some(cache),
+                Some(untrusted),
+                diagnostics,
+            )
+        }
+    }
+}
+
+/// Verify `files` without caching, sharing `untrusted_callees` across units.
+pub fn verify_files_with_untrusted(
+    checked: &Checked,
+    files: &[FileId],
+    untrusted: &mut std::collections::HashSet<(FileId, String)>,
+    diagnostics: &mut Diagnostics,
+) -> report::VerificationReport {
+    match has_verification_work(checked, files) {
+        false => report::VerificationReport::default(),
+        true => {
+            let program = lower::lower_program(checked);
+            verifier::verify_program_with_cache_and_untrusted(
+                &program,
+                checked,
+                Some(files),
+                None,
+                Some(untrusted),
                 diagnostics,
             )
         }

@@ -1541,14 +1541,27 @@ impl<'a, 'b> Infer<'a, 'b> {
                 .iter()
                 .all(|t| *t == TraitId::ALLOCATOR || !tables.trait_(*t).is_effect)
         });
-        if !only_alloc_effects {
+        let no_other_effect_params = info
+            .params
+            .iter()
+            .all(|p| p.role == ParamRole::Ctx || !tables.is_effect_carrying(&p.ty, &info.generics));
+        if !only_alloc_effects || !no_other_effect_params {
             return None;
         }
         let skip = usize::from(has_receiver);
-        info.params
+        let ctx_pos = info
+            .params
             .iter()
             .skip(skip)
-            .position(|p| p.role == ParamRole::Ctx)
+            .position(|p| p.role == ParamRole::Ctx)?;
+        // Require the omitted `Ctx` parameter itself to be a generic type parameter
+        // (whose effect bounds were already checked to be strictly `Allocator`),
+        // rejecting concrete/nominal non-Allocator effect contexts.
+        let ctx_param = info.params.get(skip.saturating_add(ctx_pos))?;
+        if !matches!(ctx_param.ty.kind(), TyKind::Param(_)) {
+            return None;
+        }
+        Some(ctx_pos)
     }
 
     #[cold]

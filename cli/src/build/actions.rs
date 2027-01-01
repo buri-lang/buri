@@ -566,8 +566,8 @@ fn monomorphized(
             .map(|m| m.file)
             .collect();
         let mut vdiags = Diagnostics::new();
-        let _ = buri_verify::verify_files(&analysis.checked, &files, &mut vdiags);
-        if vdiags.has_errors() {
+        let vreport = buri_verify::verify_files(&analysis.checked, &files, &mut vdiags);
+        if vreport.has_unproved() | vdiags.has_errors() {
             diagnostics.extend(vdiags.items);
             return Err(std::mem::take(diagnostics));
         }
