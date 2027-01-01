@@ -1139,7 +1139,7 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
     // Tamper 1: `sorry` -> `sorryAx` must be rejected by `Audit.lean`.
     std::fs::write(
         lean_dir.join("BuriModel.lean"),
-        "namespace BuriModel\ntheorem buri_inc_ensures_0 : False := by sorry\nend BuriModel\n",
+        "namespace BuriModel\ntheorem buri_inc_arith_0 : True := trivial\ntheorem buri_inc_ensures_0 : False := by sorry\nend BuriModel\n",
     )
     .unwrap();
     let sorry_out = Command::new("lake")
@@ -1166,7 +1166,7 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
     // Tamper 2: custom axiom -> must be rejected by `Audit.lean`.
     std::fs::write(
         lean_dir.join("BuriModel.lean"),
-        "namespace BuriModel\naxiom fakeAxiom : False\ntheorem buri_inc_ensures_0 : False := fakeAxiom\nend BuriModel\n",
+        "namespace BuriModel\naxiom fakeAxiom : False\ntheorem buri_inc_arith_0 : True := trivial\ntheorem buri_inc_ensures_0 : False := fakeAxiom\nend BuriModel\n",
     )
     .unwrap();
     let axiom_out = Command::new("lake")

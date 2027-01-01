@@ -13,11 +13,11 @@ use crate::ir::{
     FileSystemOperation, KnownOperation, ListOperation, MapOperation, OptionOperation,
     PathOperation, ResultOperation, SetOperation, StringOperation, VariableId,
     VerificationArrayRest, VerificationCallee, VerificationClause, VerificationConstant,
-    VerificationExpression, VerificationExpressionKind, VerificationFieldPattern,
-    VerificationFunction, VerificationLiteral, VerificationLocal, VerificationMatchArm,
-    VerificationPattern, VerificationPatternKind, VerificationPrimitiveOperator,
-    VerificationProgram, VerificationRecurseClause, VerificationRefinement,
-    VerificationRefinementObligation, VerificationRefinementObligationKind,
+    VerificationEnum, VerificationEnumVariant, VerificationExpression, VerificationExpressionKind,
+    VerificationFieldPattern, VerificationFunction, VerificationLiteral, VerificationLocal,
+    VerificationMatchArm, VerificationPattern, VerificationPatternKind,
+    VerificationPrimitiveOperator, VerificationProgram, VerificationRecurseClause,
+    VerificationRefinement, VerificationRefinementObligation, VerificationRefinementObligationKind,
     VerificationRefinementProject, VerificationStruct, VerificationTryKind, VerificationType,
     VerificationUnaryOperator,
 };
@@ -58,12 +58,31 @@ pub fn lower_program(checked: &Checked) -> VerificationProgram {
             }
             TyDef::Enum { variants } => {
                 let mut payloads = Vec::new();
+                let mut lowered_variants = Vec::with_capacity(variants.len());
                 for variant in variants {
+                    let mut vfields = Vec::with_capacity(variant.fields.len());
                     for field in &variant.fields {
-                        payloads.push(lower_type(checked, field.ty));
+                        let fty = lower_type(checked, field.ty);
+                        payloads.push(fty.clone());
+                        vfields.push(fty);
                     }
+                    lowered_variants.push(VerificationEnumVariant {
+                        name: variant.name.clone(),
+                        field_types: vfields,
+                    });
                 }
                 program.enum_payload_types.insert(con_id, payloads);
+                program.enums.insert(
+                    con_id,
+                    VerificationEnum {
+                        id: con_id,
+                        module: tycon.module,
+                        name: tycon.name.clone(),
+                        span: tycon.span,
+                        type_params: tycon.generics.len(),
+                        variants: lowered_variants,
+                    },
+                );
             }
             TyDef::Prim(_) => {}
         }
@@ -1307,6 +1326,7 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
         id: function_id,
         module: info.module,
         name: info.name.clone(),
+        type_params: info.generics.len(),
         span: info.span,
         parameters,
         return_variable,
@@ -1423,6 +1443,7 @@ fn lower_constant(
     let body = lowerer.lower_expression(expr);
     VerificationConstant {
         id: constant_id,
+        module: info.module,
         name: info.name.clone(),
         span: info.span,
         locals: lowerer.locals,
@@ -1465,7 +1486,10 @@ fn lower_struct(checked: &Checked, con_id: TyConId) -> VerificationStruct {
 
     VerificationStruct {
         id: con_id,
+        module: tycon.module,
         name: tycon.name.clone(),
+        span: tycon.span,
+        type_params: tycon.generics.len(),
         self_variable,
         locals: lowerer.locals,
         field_types,
@@ -1593,6 +1617,9 @@ fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<Known
             "take" => ListOperation::Take,
             "drop" => ListOperation::Drop,
             "slice" => ListOperation::Slice,
+            "fold" => ListOperation::Fold,
+            "filter" => ListOperation::Filter,
+            "map" => ListOperation::Map,
             _ => return None,
         }));
     }

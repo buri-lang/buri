@@ -1075,7 +1075,10 @@ impl<'a> RefinementChecker<'a> {
                 | ListOperation::Get
                 | ListOperation::Slice
                 | ListOperation::Take
-                | ListOperation::Drop,
+                | ListOperation::Drop
+                | ListOperation::Fold
+                | ListOperation::Filter
+                | ListOperation::Map,
             )
             | KnownOperation::String(_)
             | KnownOperation::Set(_)

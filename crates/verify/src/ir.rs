@@ -18,8 +18,27 @@ pub struct VerificationProgram {
     pub functions: BTreeMap<FnId, VerificationFunction>,
     pub constants: BTreeMap<ConstId, VerificationConstant>,
     pub structs: BTreeMap<TyConId, VerificationStruct>,
+    pub enums: BTreeMap<TyConId, VerificationEnum>,
     pub enum_payload_types: BTreeMap<TyConId, Vec<VerificationType>>,
     pub refinements: Vec<VerificationRefinement>,
+}
+
+/// Lowered enum variant metadata for Lean 4 export and exhaustiveness.
+#[derive(Clone, Debug)]
+pub struct VerificationEnumVariant {
+    pub name: String,
+    pub field_types: Vec<VerificationType>,
+}
+
+/// Lowered enum type metadata.
+#[derive(Clone, Debug)]
+pub struct VerificationEnum {
+    pub id: TyConId,
+    pub module: ModuleId,
+    pub name: String,
+    pub span: Span,
+    pub type_params: usize,
+    pub variants: Vec<VerificationEnumVariant>,
 }
 
 /// Local variable declaration inside a function, constant, struct, or refinement.
@@ -54,6 +73,7 @@ pub struct VerificationFunction {
     pub id: FnId,
     pub module: ModuleId,
     pub name: String,
+    pub type_params: usize,
     pub span: Span,
     pub parameters: Vec<VariableId>,
     pub return_variable: Option<VariableId>,
@@ -77,6 +97,7 @@ pub struct VerificationFunction {
 #[derive(Clone, Debug)]
 pub struct VerificationConstant {
     pub id: ConstId,
+    pub module: ModuleId,
     pub name: String,
     pub span: Span,
     pub locals: Vec<VerificationLocal>,
@@ -89,7 +110,10 @@ pub struct VerificationConstant {
 #[derive(Clone, Debug)]
 pub struct VerificationStruct {
     pub id: TyConId,
+    pub module: ModuleId,
     pub name: String,
+    pub span: Span,
+    pub type_params: usize,
     pub self_variable: Option<VariableId>,
     pub locals: Vec<VerificationLocal>,
     pub field_types: Vec<VerificationType>,
@@ -263,6 +287,9 @@ pub enum ListOperation {
     Take,
     Drop,
     Slice,
+    Fold,
+    Filter,
+    Map,
 }
 
 /// Recognized standard-library string operations.
