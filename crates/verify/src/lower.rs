@@ -115,59 +115,78 @@ fn type_has_structural_equality_inner(
         TyKind::Tuple(elements) => elements
             .iter()
             .all(|e| type_has_structural_equality_inner(checked, *e, visiting)),
-        TyKind::Con(con_id, args) => match &checked.tables.tycon(*con_id).def {
-            TyDef::Prim(prim) => !matches!(prim, Prim::F32 | Prim::F64),
-            TyDef::Struct { fields, .. } => {
-                match (
-                    con_has_derived_equal(checked, *con_id),
-                    visiting.insert(*con_id),
-                ) {
-                    (false, _) => return false,
-                    (true, false) => return true,
-                    (true, true) => {}
+        TyKind::Con(con_id, args) => {
+            let tycon = checked.tables.tycon(*con_id);
+            let is_stdlib_collection = match tycon.name.as_str() {
+                "Map" => checked.map_module == Some(tycon.module),
+                "OrderedMap" => checked.ordered_map_module == Some(tycon.module),
+                "Set" => checked.set_module == Some(tycon.module),
+                "IndexSet" => checked.index_set.is_some_and(|is| is.con == *con_id),
+                _ => false,
+            };
+            match is_stdlib_collection {
+                true => {
+                    return args
+                        .iter()
+                        .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
                 }
-                let args_ok = args
-                    .iter()
-                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
-                let ok = match args_ok {
-                    false => false,
-                    true => fields.iter().all(|f| {
-                        let concrete = buri_semantics::compiler::semantics::types::substitute(
-                            &f.ty, args, None,
-                        );
-                        type_has_structural_equality_inner(checked, concrete, visiting)
-                    }),
-                };
-                visiting.remove(con_id);
-                ok
+                false => {}
             }
-            TyDef::Enum { variants } => {
-                match (
-                    con_has_derived_equal(checked, *con_id),
-                    visiting.insert(*con_id),
-                ) {
-                    (false, _) => return false,
-                    (true, false) => return true,
-                    (true, true) => {}
-                }
-                let args_ok = args
-                    .iter()
-                    .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
-                let ok = match args_ok {
-                    false => false,
-                    true => variants.iter().all(|v| {
-                        v.fields.iter().all(|f| {
+            match &tycon.def {
+                TyDef::Prim(prim) => !matches!(prim, Prim::F32 | Prim::F64),
+                TyDef::Struct { fields, .. } => {
+                    match (
+                        con_has_derived_equal(checked, *con_id),
+                        visiting.insert(*con_id),
+                    ) {
+                        (false, _) => return false,
+                        (true, false) => return true,
+                        (true, true) => {}
+                    }
+                    let args_ok = args
+                        .iter()
+                        .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                    let ok = match args_ok {
+                        false => false,
+                        true => fields.iter().all(|f| {
                             let concrete = buri_semantics::compiler::semantics::types::substitute(
                                 &f.ty, args, None,
                             );
                             type_has_structural_equality_inner(checked, concrete, visiting)
-                        })
-                    }),
-                };
-                visiting.remove(con_id);
-                ok
+                        }),
+                    };
+                    visiting.remove(con_id);
+                    ok
+                }
+                TyDef::Enum { variants } => {
+                    match (
+                        con_has_derived_equal(checked, *con_id),
+                        visiting.insert(*con_id),
+                    ) {
+                        (false, _) => return false,
+                        (true, false) => return true,
+                        (true, true) => {}
+                    }
+                    let args_ok = args
+                        .iter()
+                        .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                    let ok = match args_ok {
+                        false => false,
+                        true => variants.iter().all(|v| {
+                            v.fields.iter().all(|f| {
+                                let concrete =
+                                    buri_semantics::compiler::semantics::types::substitute(
+                                        &f.ty, args, None,
+                                    );
+                                type_has_structural_equality_inner(checked, concrete, visiting)
+                            })
+                        }),
+                    };
+                    visiting.remove(con_id);
+                    ok
+                }
             }
-        },
+        }
         TyKind::Param(_)
         | TyKind::Var(_)
         | TyKind::Fn(..)
