@@ -193,11 +193,12 @@ impl CycleAnalysis {
     /// True only when `caller` may soundly assume `callee`'s `ensures` / `transition`
     /// clauses without risking circular (ex-falso) reasoning.
     pub fn can_assume_callee_contracts(&self, caller: FnId, callee: FnId) -> bool {
-        if self.is_unmeasured(callee) {
-            return false;
-        }
-        match (caller == callee, self.same_cycle(caller, callee)) {
-            (false, false) => true,
+        match (
+            self.is_unmeasured(callee),
+            caller == callee,
+            self.same_cycle(caller, callee),
+        ) {
+            (false, false, false) => true,
             _ => false,
         }
     }

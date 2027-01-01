@@ -1123,13 +1123,18 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
         &tamper.buri(&["verify", "--lean", "--force", "//lib/m"]),
     );
 
-    // Generated verify-lean dir sits under `<workspace>/.buri/cache/verify-lean`.
-    let lean_dir = tamper.root.join(".buri").join("cache").join("verify-lean");
-    assert!(
-        lean_dir.join("Audit.lean").exists(),
-        "expected generated verify-lean directory at {}",
-        lean_dir.display()
-    );
+    // Generated verify-lean target dir sits under `<workspace>/.buri/cache/verify-lean/<target>_<hash>`.
+    let lean_root = tamper.root.join(".buri").join("cache").join("verify-lean");
+    let lean_dir = std::fs::read_dir(&lean_root)
+        .expect("read verify-lean root")
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .find(|p| p.join("Audit.lean").exists())
+        .unwrap_or_else(|| {
+            panic!(
+                "expected generated verify-lean target dir with Audit.lean under {}",
+                lean_root.display()
+            )
+        });
 
     // Tamper 1: `sorry` -> `sorryAx` must be rejected by `Audit.lean`.
     std::fs::write(
@@ -1661,4 +1666,86 @@ export fn putKey<C: Allocator>(ctx: C, m: OrderedMap<Str, Int>, k: Str, v: Int):
             "downstream caller ({mode}) must NOT assume broken upstream callee or cache as proved:\n{json}"
         );
     }
+
+    // 7. Workstream 5 ghost-ctx omission in contracts + recursive enum type cycle guard.
+    let ghost = Scratch::new("ws5-ghost-ctx-and-rec-type");
+    ghost.write("cmd/app/BUILD.buri", "binary {}\n");
+    ghost.write(
+        "cmd/app/main.buri",
+        r#"from "node" import { NodeHost };
+from "platform/effect" import { Allocator };
+
+enum Tree {
+    Leaf,
+    Node([Tree]),
+}
+
+fn treeDepth(t: Tree): Int {
+    match (t) {
+        .Leaf => 0,
+        .Node(_) => 1,
+    }
+}
+
+fn allocCopy<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    ensures (return.length() == xs.length())
+{
+    xs
+}
+
+export fn checkGhost<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (allocCopy(xs).length() == xs.length())
+    ensures (allocCopy(return).length() == xs.length())
+{
+    let _ = treeDepth(.Leaf);
+    xs
+}
+
+export fn main(host: NodeHost): Result<(), Str> {
+    let ctx = context { Allocator: host.alloc };
+    let _ = checkGhost(ctx, [1, 2]);
+    .Ok(())
+}
+"#,
+    );
+    assert!(
+        ghost.buri(&["build", "//cmd/app"]).status.success(),
+        "building binary with ghost-ctx ensures must succeed"
+    );
+
+    // Reject omitting concrete (non-type-param) Ctx or non-Ctx effect-carrying param in contract.
+    let bad_ghost = Scratch::new("ws5-bad-ghost-ctx");
+    bad_ghost.write("cmd/app/BUILD.buri", "binary {}\n");
+    bad_ghost.write(
+        "cmd/app/main.buri",
+        r#"from "node" import { NodeHost };
+fn badConcrete(ctx: NodeHost, x: Int): Int { x }
+export fn useBadConcrete(x: Int): Int ensures (badConcrete(x) == x) { x }
+export fn main(_host: NodeHost): Result<(), Str> { .Ok(()) }
+"#,
+    );
+    assert!(!bad_ghost.buri(&["verify", "//cmd/app"]).status.success());
+
+    let bad_eff = Scratch::new("ws5-bad-eff-param");
+    bad_eff.write("lib/m/BUILD.buri", "library { sources: [] }\n");
+    bad_eff.write(
+        "lib/m/lib.buri",
+        r#"from "platform/effect" import { Allocator };
+fn badEff<C: Allocator>(ctx: C, c2: C, x: Int): Int { x }
+export fn useBadEff<C: Allocator>(ctx: C, x: Int): Int ensures (badEff(ctx, x) == x) { x }
+"#,
+    );
+    assert!(!bad_eff.buri(&["verify", "//lib/m"]).status.success());
+
+    // Calling an unmeasured recursive callee (defined after caller so cycle analysis
+    // blocks assumption before untrusted_callees) must not assume its ensures clause.
+    let unmeas = Scratch::new("ws5-unmeasured-callee");
+    unmeas.write("lib/m/BUILD.buri", "library { sources: [] }\n");
+    unmeas.write(
+        "lib/m/lib.buri",
+        r#"export fn caller(x: Int): Int ensures (return > 0) { loopForever(x) }
+fn loopForever(x: Int): Int ensures (return > 0) { loopForever(x) }
+"#,
+    );
+    assert!(!unmeas.buri(&["verify", "//lib/m"]).status.success());
 }

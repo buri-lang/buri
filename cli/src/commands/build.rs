@@ -218,6 +218,7 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                         .and_then(|s| Some((s, s.shares.get(&(target, false))?)));
                     if let (Some(key), Some((shared, share))) = (&key, share) {
                         diagnostics.extend(share.reported.iter().cloned());
+                        let mut verify_failed = false;
                         if release && !diagnostics.has_errors() {
                             let files: Vec<_> =
                                 share.modules(&shared.analysis).map(|m| m.file).collect();
@@ -226,17 +227,9 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                                 &files,
                                 &mut diagnostics,
                             );
-                            if vreport.has_unproved() && !diagnostics.has_errors() {
-                                diagnostics.push(
-                                    crate::diagnostics::Diagnostic::error(
-                                        crate::diagnostics::Span::NONE,
-                                        "release build failed: verification report has unproved obligations",
-                                    )
-                                    .with_code("verification-failed"),
-                                );
-                            }
+                            verify_failed = vreport.has_unproved();
                         }
-                        if diagnostics.items.is_empty() {
+                        if diagnostics.items.is_empty() & !verify_failed {
                             actions::record_clean_share(
                                 &session,
                                 target,
@@ -254,20 +247,16 @@ pub fn command_build(args: &arguments::Args) -> i32 {
                             &unit(target),
                         );
                         let mut verify_diags = crate::diagnostics::Diagnostics::new();
+                        let mut verify_failed = false;
                         if release && !analysis.diagnostics.has_errors() {
                             let vreport =
                                 buri_verify::verify_all(&analysis.checked, &mut verify_diags);
-                            if vreport.has_unproved() && !verify_diags.has_errors() {
-                                verify_diags.push(
-                                    crate::diagnostics::Diagnostic::error(
-                                        crate::diagnostics::Span::NONE,
-                                        "release build failed: verification report has unproved obligations",
-                                    )
-                                    .with_code("verification-failed"),
-                                );
-                            }
+                            verify_failed = vreport.has_unproved();
                         }
-                        if analysis.diagnostics.items.is_empty() && verify_diags.items.is_empty() {
+                        if analysis.diagnostics.items.is_empty()
+                            & verify_diags.items.is_empty()
+                            & !verify_failed
+                        {
                             actions::record_clean_check(
                                 &session,
                                 target,

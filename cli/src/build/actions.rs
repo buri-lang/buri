@@ -567,16 +567,7 @@ fn monomorphized(
             .collect();
         let mut vdiags = Diagnostics::new();
         let vreport = buri_verify::verify_files(&analysis.checked, &files, &mut vdiags);
-        if vreport.has_unproved() && !vdiags.has_errors() {
-            vdiags.push(
-                crate::diagnostics::Diagnostic::error(
-                    crate::diagnostics::Span::NONE,
-                    "release build failed: verification report has unproved obligations",
-                )
-                .with_code("verification-failed"),
-            );
-        }
-        if vdiags.has_errors() {
+        if vreport.has_unproved() | vdiags.has_errors() {
             diagnostics.extend(vdiags.items);
             return Err(std::mem::take(diagnostics));
         }
