@@ -18,6 +18,7 @@ pub struct VerificationProgram {
     pub functions: BTreeMap<FnId, VerificationFunction>,
     pub constants: BTreeMap<ConstId, VerificationConstant>,
     pub structs: BTreeMap<TyConId, VerificationStruct>,
+    pub enum_payload_types: BTreeMap<TyConId, Vec<VerificationType>>,
     pub refinements: Vec<VerificationRefinement>,
 }
 
