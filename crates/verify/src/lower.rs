@@ -109,24 +109,34 @@ pub fn lower_type(checked: &Checked, ty: Ty) -> VerificationType {
 
 /// True only when `==` on `ty` is guaranteed to be structural (extensional) equality.
 ///
-/// Returns `false` for floats (`NaN != NaN`, `-0.0 == +0.0`), unresolved generic
-/// parameters, custom `impl Equal`, and any composite type containing them.
+/// Returns `false` for floats (under SPEC 7.2 `-0.0 == +0.0` conflates distinct bit patterns),
+/// unresolved generic parameters, custom `impl Equal`, and any composite type containing them.
 pub fn type_has_structural_equality(checked: &Checked, ty: Ty) -> bool {
     let mut visiting = HashSet::new();
-    type_has_structural_equality_inner(checked, ty, &mut visiting)
+    type_has_equality_inner(checked, ty, false, &mut visiting)
 }
 
-fn type_has_structural_equality_inner(
+/// True iff `ty`'s `Equal` implementation is reflexive under Buri SPEC 7.2
+/// (`NaN == NaN` is true, `-0.0 == 0.0` is true; allows `Float` and float-bearing
+/// derived/stdlib containers while still rejecting custom `impl Equal`).
+/// Safe ONLY for proving `a == b` from term identity `Fact::Eq(a, b)`.
+pub fn type_has_reflexive_equality(checked: &Checked, ty: Ty) -> bool {
+    let mut visiting = HashSet::new();
+    type_has_equality_inner(checked, ty, true, &mut visiting)
+}
+
+fn type_has_equality_inner(
     checked: &Checked,
     ty: Ty,
+    allow_float: bool,
     visiting: &mut HashSet<TyConId>,
 ) -> bool {
     match ty.kind() {
         TyKind::Unit => true,
-        TyKind::Array(element) => type_has_structural_equality_inner(checked, *element, visiting),
+        TyKind::Array(element) => type_has_equality_inner(checked, *element, allow_float, visiting),
         TyKind::Tuple(elements) => elements
             .iter()
-            .all(|e| type_has_structural_equality_inner(checked, *e, visiting)),
+            .all(|e| type_has_equality_inner(checked, *e, allow_float, visiting)),
         TyKind::Con(con_id, args) => {
             let tycon = checked.tables.tycon(*con_id);
             let is_stdlib_collection = match tycon.name.as_str() {
@@ -140,12 +150,15 @@ fn type_has_structural_equality_inner(
                 true => {
                     return args
                         .iter()
-                        .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                        .all(|a| type_has_equality_inner(checked, *a, allow_float, visiting));
                 }
                 false => {}
             }
             match &tycon.def {
-                TyDef::Prim(prim) => !matches!(prim, Prim::F32 | Prim::F64),
+                TyDef::Prim(prim) => match matches!(prim, Prim::F32 | Prim::F64) {
+                    true => allow_float,
+                    false => true,
+                },
                 TyDef::Struct { fields, .. } => {
                     match (
                         con_has_derived_equal(checked, *con_id),
@@ -157,31 +170,39 @@ fn type_has_structural_equality_inner(
                     }
                     let args_ok = args
                         .iter()
-                        .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                        .all(|a| type_has_equality_inner(checked, *a, allow_float, visiting));
                     let ok = match args_ok {
                         false => false,
                         true => fields.iter().all(|f| {
                             let concrete = buri_semantics::compiler::semantics::types::substitute(
                                 &f.ty, args, None,
                             );
-                            type_has_structural_equality_inner(checked, concrete, visiting)
+                            type_has_equality_inner(checked, concrete, allow_float, visiting)
                         }),
                     };
                     visiting.remove(con_id);
                     ok
                 }
                 TyDef::Enum { variants } => {
-                    match (
-                        con_has_derived_equal(checked, *con_id),
-                        visiting.insert(*con_id),
+                    let is_std_enum = match (
+                        checked.option_module == Some(tycon.module),
+                        checked.result_module == Some(tycon.module),
                     ) {
+                        (true, _) | (_, true) => true,
+                        (false, false) => false,
+                    };
+                    let has_eq = match is_std_enum {
+                        true => true,
+                        false => con_has_derived_equal(checked, *con_id),
+                    };
+                    match (has_eq, visiting.insert(*con_id)) {
                         (false, _) => return false,
                         (true, false) => return true,
                         (true, true) => {}
                     }
                     let args_ok = args
                         .iter()
-                        .all(|a| type_has_structural_equality_inner(checked, *a, visiting));
+                        .all(|a| type_has_equality_inner(checked, *a, allow_float, visiting));
                     let ok = match args_ok {
                         false => false,
                         true => variants.iter().all(|v| {
@@ -190,7 +211,7 @@ fn type_has_structural_equality_inner(
                                     buri_semantics::compiler::semantics::types::substitute(
                                         &f.ty, args, None,
                                     );
-                                type_has_structural_equality_inner(checked, concrete, visiting)
+                                type_has_equality_inner(checked, concrete, allow_float, visiting)
                             })
                         }),
                     };
@@ -568,17 +589,21 @@ impl<'a> Lowerer<'a> {
                         type_arguments,
                     }
                 } else {
-                    let structural_equality = match is_builtin_equal_trait(self.checked, *trait_id)
-                    {
-                        true => type_has_structural_equality(self.checked, *recv),
-                        false => false,
-                    };
+                    let (structural_equality, reflexive_equality) =
+                        match is_builtin_equal_trait(self.checked, *trait_id) {
+                            true => (
+                                type_has_structural_equality(self.checked, *recv),
+                                type_has_reflexive_equality(self.checked, *recv),
+                            ),
+                            false => (false, false),
+                        };
                     VerificationCallee::Trait {
                         trait_id: *trait_id,
                         method: *method,
                         receiver_type: lower_type(self.checked, *recv),
                         type_arguments,
                         structural_equality,
+                        reflexive_equality,
                     }
                 };
                 VerificationExpressionKind::Call { callee, arguments }
@@ -1252,6 +1277,32 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
         }
     };
 
+    let is_pure = {
+        let no_effect_bounds = info.generics.iter().all(|g| {
+            g.bounds
+                .iter()
+                .all(|t| !checked.tables.trait_(*t).is_effect)
+        });
+        let no_effect_params = info.params.iter().all(|p| {
+            match (
+                p.role == buri_semantics::compiler::semantics::types::ParamRole::Ctx,
+                checked.tables.is_effect_carrying(&p.ty, &info.generics),
+                checked.tables.may_carry_effect(&p.ty, &info.generics),
+            ) {
+                (false, false, false) => true,
+                _ => false,
+            }
+        });
+        match (
+            body.is_some(),
+            !info.intrinsic,
+            no_effect_bounds,
+            no_effect_params,
+        ) {
+            (true, true, true, true) => true,
+            _ => false,
+        }
+    };
     VerificationFunction {
         id: function_id,
         module: info.module,
@@ -1273,12 +1324,14 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
             checked.str_module,
             checked.set_module,
             checked.map_module,
+            checked.ordered_map_module,
             checked.option_module,
             checked.result_module,
             checked.path_module,
             checked.fs_module,
         ]
         .contains(&Some(info.module)),
+        is_pure,
         needs_verification: mentions_struct_contract,
     }
 }

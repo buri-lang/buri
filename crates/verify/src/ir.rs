@@ -67,6 +67,9 @@ pub struct VerificationFunction {
     pub terminates: Option<VerificationClause>,
     pub is_trait_implementation: bool,
     pub is_stdlib: bool,
+    /// True iff the function has a body and carries no effect bounds or effect parameters.
+    /// Pure functions can be treated as deterministic mathematical functions in congruence closure.
+    pub is_pure: bool,
     pub needs_verification: bool,
 }
 
@@ -356,6 +359,10 @@ pub enum VerificationCallee {
         receiver_type: VerificationType,
         type_arguments: Vec<VerificationType>,
         structural_equality: bool,
+        /// True iff `Equal` on `receiver_type` is reflexive under Buri SPEC 7.2
+        /// (allows `Float` and float-bearing derived/stdlib types, still rejects custom `impl Equal`).
+        /// Safe ONLY for proving `a == b` from term identity `Fact::Eq(a, b)`, NEVER for assuming `Fact::Eq`.
+        reflexive_equality: bool,
     },
     RefinementProject,
     Opaque {
