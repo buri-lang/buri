@@ -89,7 +89,7 @@ function __cmd_x_main_buri$parseSum(c_0){
   if($t1[0]!==0){
     return $t1;
   }
-  const first_1=$t1[1];
+  const first_1=$pieceOf($t1,1);
   return __cmd_x_main_buri$parseSumFrom(first_1[0],$pieceOf(first_1,1));
 }
 function __cmd_x_main_buri$eval(e_0){
@@ -184,7 +184,7 @@ function __cmd_x_main_buri$parseProduct(c_0){
   if($t1[0]!==0){
     return $t1;
   }
-  const first_1=$t1[1];
+  const first_1=$pieceOf($t1,1);
   return __cmd_x_main_buri$parseProductFrom(first_1[0],$pieceOf(first_1,1));
 }
 function __cmd_x_main_buri$parseSumFrom(left_0,c_1){
@@ -196,7 +196,7 @@ function __cmd_x_main_buri$parseSumFrom(left_0,c_1){
       if($t3[0]!==0){
         return $t3;
       }
-      const rhs_2=$t3[1];
+      const rhs_2=$pieceOf($t3,1);
       left_0=[1,left_0,rhs_2[0]];
       c_1=$pieceOf(rhs_2,1);
       continue;
@@ -206,7 +206,7 @@ function __cmd_x_main_buri$parseSumFrom(left_0,c_1){
       if($t5[0]!==0){
         return $t5;
       }
-      const rhs_3=$t5[1];
+      const rhs_3=$pieceOf($t5,1);
       left_0=[2,left_0,rhs_3[0]];
       c_1=$pieceOf(rhs_3,1);
       continue;
@@ -235,7 +235,7 @@ function __cmd_x_main_buri$parsePrimary(c_0){
       if($t5[0]!==0){
         return $t5;
       }
-      const inner_2=$t5[1];
+      const inner_2=$pieceOf($t5,1);
       const $t6=__cmd_x_main_buri$peek(inner_2[1]);
       if($t6[0]===6){
         const $t8=inner_2[0];
@@ -250,7 +250,7 @@ function __cmd_x_main_buri$parsePrimary(c_0){
       if($t10[0]!==0){
         return $t10;
       }
-      const inner_3=$t10[1];
+      const inner_3=$pieceOf($t10,1);
       return [0,[[2,$k18,inner_3[0]],$pieceOf(inner_3,1)]];
     }
     default:
@@ -266,7 +266,7 @@ function __cmd_x_main_buri$parseProductFrom(left_0,c_1){
       if($t3[0]!==0){
         return $t3;
       }
-      const rhs_2=$t3[1];
+      const rhs_2=$pieceOf($t3,1);
       left_0=[3,left_0,rhs_2[0]];
       c_1=$pieceOf(rhs_2,1);
       continue;
@@ -276,7 +276,7 @@ function __cmd_x_main_buri$parseProductFrom(left_0,c_1){
       if($t5[0]!==0){
         return $t5;
       }
-      const rhs_3=$t5[1];
+      const rhs_3=$pieceOf($t5,1);
       left_0=[4,left_0,rhs_3[0]];
       c_1=$pieceOf(rhs_3,1);
       continue;

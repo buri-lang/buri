@@ -82,12 +82,25 @@ struct FnState<'a> {
 /// number's node *is*, and every lookup after that is the node the emitter is
 /// already holding. The tree does not move while a function is emitted, so the
 /// address is a name for the node and nothing else.
+#[derive(Clone, Copy)]
+enum ValueMark {
+    /// Mark the value unconditionally (`$share(value)`).
+    Share,
+    /// Inherit the `$shared` mark from the projection's immediate base
+    /// expression (`$pieceOf` chain).
+    InheritBase,
+    /// Inherit the `$shared` mark from `local` and every intermediate holder
+    /// along the projection chain.
+    InheritLocal(LocalId),
+}
+
 #[derive(Default)]
 struct Marks {
-    /// Mark the value this node produces: `None` unconditionally, `Some(l)`
-    /// only if `l` — the parent this projection reads out of — is itself
-    /// marked.
-    value: HashMap<usize, Option<LocalId>>,
+    /// Mark the value this node produces.
+    value: HashMap<usize, ValueMark>,
+    /// `?` expressions whose early-exit `Err` path must mark the returned
+    /// `Result` (`return $share(t);`) because the operand was borrowed.
+    escape: HashSet<usize>,
     /// Locals to mark before this node's own code runs.
     locals: HashMap<usize, Vec<LocalId>>,
     /// Nodes whose `locals` have already been emitted, so that a node reached
@@ -96,6 +109,31 @@ struct Marks {
     /// The names arms bind that take the scrutinee's mark
     /// ([`rc::FuncPlan::inherited`]).
     inherited: HashSet<LocalId>,
+}
+
+/// Rewrite a nested `Expr::Index` chain `base[i0][i1]...[ik]` into
+/// `$pieceOf(...$pieceOf(base, i0)..., ik)` so every intermediate holder
+/// propagates its `$shared` mark without re-evaluating any subexpression.
+/// Returns the rewritten expression and, if the innermost object is an
+/// `Expr::Ident`, its name.
+fn wrap_piece_of_chain(value: Expr) -> (Expr, Option<String>) {
+    match value {
+        Expr::Index { obj, index } => {
+            let (inner, root_ident) = match *obj {
+                Expr::Index { .. } => wrap_piece_of_chain(*obj),
+                Expr::Ident(n) => {
+                    let root = n.clone();
+                    (Expr::Ident(n), Some(root))
+                }
+                other => (other, None),
+            };
+            (
+                Expr::call(Expr::ident("$pieceOf"), vec![inner, *index]),
+                root_ident,
+            )
+        }
+        other => (other, None),
+    }
 }
 
 /// A node's address, which is what [`Marks`] is keyed by.
@@ -344,23 +382,30 @@ impl<'a> Gen<'a> {
             };
             let key = node_key(e);
             for site in sites {
+                match site.at {
+                    rc::Position::Escape => {
+                        marks.escape.insert(key);
+                        continue;
+                    }
+                    rc::Position::Before | rc::Position::After | rc::Position::Rejected => {}
+                }
                 match site.target {
                     // A projection: the value this node produces is a second
                     // reference to something a parent still holds.
                     rc::Target::Node(_) => {
-                        let parent = plan
-                            .inherits
-                            .iter()
-                            .find(|(n, _)| *n == node)
-                            .map(|(_, l)| *l);
-                        marks.value.insert(key, parent);
+                        let mark = match plan.inherits.iter().find(|(n, _)| *n == node) {
+                            Some((_, Some(l))) => ValueMark::InheritLocal(*l),
+                            Some((_, None)) => ValueMark::InheritBase,
+                            None => ValueMark::Share,
+                        };
+                        marks.value.insert(key, mark);
                     }
                     // A local read that keeps the local alive past it — and,
                     // where the node is not the read itself, a lambda's
                     // capture or an arm's payload, which are marked as
                     // statements before it.
                     rc::Target::Local(_) if matches!(e.kind, ExprKind::Local(_)) => {
-                        marks.value.entry(key).or_insert(None);
+                        marks.value.entry(key).or_insert(ValueMark::Share);
                     }
                     rc::Target::Local(l) => marks.locals.entry(key).or_default().push(l),
                     // A release, never an increment.
@@ -2781,28 +2826,32 @@ impl<'a> Gen<'a> {
 
     /// The mark on the value this node produced, where it has one.
     fn mark_value(&mut self, e: &typed::Expr, value: Expr) -> Expr {
-        let Some(parent) = self.func.marks.value.get(&node_key(e)).copied() else {
+        let Some(mark) = self.func.marks.value.get(&node_key(e)).copied() else {
             return value;
         };
-        match parent {
-            None => Expr::call(Expr::ident("$share"), vec![value]),
-            Some(l) => {
+        match mark {
+            ValueMark::Share => Expr::call(Expr::ident("$share"), vec![value]),
+            ValueMark::InheritBase => match value {
+                Expr::Index { .. } => wrap_piece_of_chain(value).0,
+                other => Expr::call(Expr::ident("$share"), vec![other]),
+            },
+            ValueMark::InheritLocal(l) => {
                 let name = self.local_name_of(&l);
-                let from_shared =
-                    |value| Expr::call(Expr::ident("$fromShared"), vec![Expr::ident(name), value]);
+                let from_shared = |v| {
+                    Expr::call(
+                        Expr::ident("$fromShared"),
+                        vec![Expr::ident(name.clone()), v],
+                    )
+                };
                 match value {
-                    // A field read out of a named value, which is the
-                    // parent's: the parent spelled once.
-                    Expr::Index { obj, index } => match *obj {
-                        Expr::Ident(n) => {
-                            Expr::call(Expr::ident("$pieceOf"), vec![Expr::Ident(n), *index])
+                    Expr::Index { .. } => {
+                        let (wrapped, root_ident) = wrap_piece_of_chain(value);
+                        match root_ident.as_deref() == Some(name.as_str()) {
+                            true => wrapped,
+                            false => from_shared(wrapped),
                         }
-                        obj => from_shared(Expr::Index {
-                            obj: Box::new(obj),
-                            index,
-                        }),
-                    },
-                    value => from_shared(value),
+                    }
+                    other => from_shared(other),
                 }
             }
         }
@@ -2974,7 +3023,10 @@ impl<'a> Gen<'a> {
                 Expr::index(b, Expr::Num(F64(index.index() as f64)))
             }
             ExprKind::Index { base, index, .. } => {
-                let b = self.expr(base, out);
+                let b = match self.expr(base, out) {
+                    idx @ Expr::Index { .. } => wrap_piece_of_chain(idx).0,
+                    other => other,
+                };
                 let i = self.expr(index, out);
                 // `xs[i]` is an `Option<T>`; `$list_getFlat` when `T` is
                 // not an `Option` too, as `list.get` is.
@@ -2983,7 +3035,25 @@ impl<'a> Gen<'a> {
                 } else {
                     "$list_get"
                 };
-                Expr::call(Expr::ident(get), vec![b, i])
+                match can_be_shared(self.tables, &e.ty) {
+                    true => {
+                        let b_ref = match &b {
+                            Expr::Ident(_) => b,
+                            _ => {
+                                let tmp = self.fresh();
+                                out.push(Stmt::Var {
+                                    kind: VarKind::Const,
+                                    name: tmp.clone(),
+                                    init: Some(b),
+                                });
+                                Expr::ident(tmp)
+                            }
+                        };
+                        let elem = Expr::call(Expr::ident(get), vec![b_ref.clone(), i]);
+                        Expr::call(Expr::ident("$fromShared"), vec![b_ref, elem])
+                    }
+                    false => Expr::call(Expr::ident(get), vec![b, i]),
+                }
             }
             ExprKind::Block { stmts, tail } => {
                 for s in stmts {
@@ -3123,7 +3193,10 @@ impl<'a> Gen<'a> {
                 // `?` is the only early exit in the language. `.Err(e)` and
                 // `.None` are both the value itself, so the failure case
                 // returns what it matched.
-                let b = self.expr(base, out);
+                let b = match (self.expr(base, out), can_be_shared(self.tables, &base.ty)) {
+                    (idx @ Expr::Index { .. }, true) => wrap_piece_of_chain(idx).0,
+                    (other, _) => other,
+                };
                 if let Some(nested) = self.option_nesting(&base.ty) {
                     let name = self.fresh();
                     out.push(Stmt::Var {
@@ -3148,16 +3221,31 @@ impl<'a> Gen<'a> {
                     name: name.clone(),
                     init: Some(b),
                 });
+                let err_ret = match (
+                    self.func.marks.escape.contains(&node_key(e)),
+                    can_be_shared(self.tables, &base.ty),
+                ) {
+                    (true, true) => {
+                        Expr::call(Expr::ident("$share"), vec![Expr::ident(name.clone())])
+                    }
+                    _ => Expr::ident(name.clone()),
+                };
                 out.push(Stmt::If {
                     cond: Expr::bin(
                         BinOp::StrictNe,
                         Expr::index(Expr::ident(name.clone()), Expr::Num(F64(0.0))),
                         Expr::Num(F64(0.0)),
                     ),
-                    then: vec![Stmt::Return(Some(Expr::ident(name.clone())))],
+                    then: vec![Stmt::Return(Some(err_ret))],
                     else_: Vec::new(),
                 });
-                Expr::index(Expr::ident(name), Expr::Num(F64(1.0)))
+                match can_be_shared(self.tables, &e.ty) {
+                    true => Expr::call(
+                        Expr::ident("$pieceOf"),
+                        vec![Expr::ident(name), Expr::Num(F64(1.0))],
+                    ),
+                    false => Expr::index(Expr::ident(name), Expr::Num(F64(1.0))),
+                }
             }
             ExprKind::Prim { op, prim, args } => {
                 let [a, b] = &**args;

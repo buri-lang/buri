@@ -1877,6 +1877,55 @@ struct Rec {
     y: Int,
 }
 
+struct Membership {
+    voters: [Int],
+}
+
+struct LogState {
+    mem: Membership,
+}
+
+fn logMembers(l: LogState): Membership {
+    l.mem
+}
+
+struct OuterHolder {
+    inner: Membership,
+}
+
+struct ResHolder {
+    res: Result<[Int], [Int]>,
+}
+
+struct DeepInner {
+    res: Result<Membership, Int>,
+}
+
+struct DeepOuter {
+    inner: DeepInner,
+}
+
+fn unwrapOkAndPush<C: Allocator>(ctx: C, r: Result<[Int], [Int]>): Result<[Int], [Int]> {
+    let xs = r?;
+    .Ok(xs.push(ctx, 99))
+}
+
+fn borrowErrAndReturn(h: ResHolder): Result<Int, [Int]> {
+    .Ok(h.res?.length())
+}
+
+fn borrowAtErrAndReturn(xs: [Result<Int, [Int]>]): Result<Int, [Int]> {
+    .Ok(xs.at(0)? + 1)
+}
+
+fn unwrapDeepResPush<C: Allocator>(ctx: C, o: DeepOuter): Result<[Int], Int> {
+    .Ok(o.inner.res?.voters.push(ctx, 77))
+}
+
+fn unwrapNestedListPush<C: Allocator>(ctx: C, xss: [[Membership]]): Option<[Int]> {
+    .Some(xss[0]?[0]?.voters.push(ctx, 88))
+}
+
 export fn runReplay<C: Allocator + Stdout>(ctx: C): Result<(), Str> {
     // 1. Fresh list stored into Map (`map.putAt`) then mutated via `push`:
     //    Map's stored copy MUST stay untouched.
@@ -1919,7 +1968,88 @@ export fn runReplay<C: Allocator + Stdout>(ctx: C): Result<(), Str> {
         && (dneg == dzero)
         && (dneg.compare(dzero) == Order.Equal);
 
-    let line = "stored=${stored_len} alias=${alias_ok} i32=${i32_pos} i8=${i8_pos} nan=${nan_eq} z=${zero_eq} rec=${rec_ok} dec=${dec_ok}";
+    // 6. WS1 shallow-sharing COW regression suite:
+    //    6a. Projection off a shared method/function return AND branch temporary with
+    //        all 3 Raft rejoin variants (`push`, `concat`, `[id].concat`).
+    let l1 = LogState { mem: Membership { voters: [1, 2] } };
+    let v_push = logMembers(l1).voters.push(ctx, 3);
+    let v_concat = logMembers(l1).voters.concat(ctx, [4]);
+    let v_fresh = [5].concat(ctx, logMembers(l1).voters);
+    let v_branch = (if (l1.mem.voters.length() > 0) { l1.mem } else { Membership { voters: [] } }).voters.push(ctx, 6);
+    let cow_call = l1.mem.voters.length() == 2
+        && v_push.length() == 3
+        && v_concat.length() == 3
+        && v_fresh.length() == 3
+        && v_branch.length() == 3;
+
+    //    6b. Multi-level projection through intermediate `$shared` holders (including `?` and `xs[0]?[0]?`).
+    let shared_inner = Membership { voters: [10, 20] };
+    let outer = OuterHolder { inner: shared_inner };
+    let outer_mut = outer.inner.voters.push(ctx, 30);
+    let deep_inner = DeepInner { res: .Ok(Membership { voters: [10, 20] }) };
+    let deep_outer = DeepOuter { inner: deep_inner };
+    let deep_mut_len = match (unwrapDeepResPush(ctx, deep_outer)) {
+        .Ok(xs) => xs.length(),
+        .Err(_) => -1,
+    };
+    let deep_untouched = match (deep_inner.res) {
+        .Ok(m) => m.voters.length() == 2 && deep_mut_len == 3,
+        .Err(_) => false,
+    };
+    let inner_row = [Membership { voters: [4, 5] }];
+    let nested_mut_len = match (unwrapNestedListPush(ctx, [inner_row])) {
+        .Some(xs) => xs.length(),
+        .None => -1,
+    };
+    let nested_untouched = inner_row.at(0).voters.length() == 2 && nested_mut_len == 3;
+    let cow_chain = shared_inner.voters.length() == 2
+        && outer_mut.length() == 3
+        && deep_untouched
+        && nested_untouched;
+
+    //    6c. Borrowed `list.at(0)` and `list.get(0)` projection (plus `xs.at(0)?` borrowed Err escape).
+    let list_mems = [Membership { voters: [7, 8] }];
+    let at_mut = list_mems.at(0).voters.push(ctx, 9);
+    let get_mut = match (list_mems.get(0)) {
+        .Some(m) => m.voters.push(ctx, 10),
+        .None => [],
+    };
+    let at_err_list: [Result<Int, [Int]>] = [.Err([21, 22])];
+    let at_err_mut_len = match (borrowAtErrAndReturn(at_err_list)) {
+        .Ok(_) => -1,
+        .Err(e) => e.push(ctx, 23).length(),
+    };
+    let at_err_untouched = match (at_err_list.at(0)) {
+        .Ok(_) => false,
+        .Err(e) => e.length() == 2 && at_err_mut_len == 3,
+    };
+    let cow_lent = list_mems.at(0).voters.length() == 2
+        && at_mut.length() == 3
+        && get_mut.length() == 3
+        && at_err_untouched;
+
+    //    6d. `?` (`Try`) on a shared `Result::Ok([Int])` and borrowed `Result::Err([Int])`.
+    let shared_ok: Result<[Int], [Int]> = .Ok([1, 2]);
+    let ok_mut_len = match (unwrapOkAndPush(ctx, shared_ok)) {
+        .Ok(xs) => xs.length(),
+        .Err(_) => -1,
+    };
+    let ok_untouched = match (shared_ok) {
+        .Ok(xs) => xs.length() == 2 && ok_mut_len == 3,
+        .Err(_) => false,
+    };
+    let err_holder = ResHolder { res: .Err([11, 12]) };
+    let err_mut_len = match (borrowErrAndReturn(err_holder)) {
+        .Ok(_) => -1,
+        .Err(e) => e.push(ctx, 13).length(),
+    };
+    let err_untouched = match (err_holder.res) {
+        .Ok(_) => false,
+        .Err(e) => e.length() == 2 && err_mut_len == 3,
+    };
+    let cow_try = ok_untouched && err_untouched;
+
+    let line = "stored=${stored_len} alias=${alias_ok} i32=${i32_pos} i8=${i8_pos} nan=${nan_eq} z=${zero_eq} rec=${rec_ok} dec=${dec_ok} cow=${cow_call},${cow_chain},${cow_lent},${cow_try}";
     let _ = io.println(ctx, line).ignore();
     .Ok(())
 }
@@ -1962,7 +2092,7 @@ export fn main(host: NativeHost): Result<(), Str> {
 "#,
     );
 
-    let expected = "stored=2 alias=true i32=true i8=true nan=true z=true rec=true dec=true";
+    let expected = "stored=2 alias=true i32=true i8=true nan=true z=true rec=true dec=true cow=true,true,true,true";
 
     // Always verify JS target builds cleanly.
     let js_build = s.buri(&["build", "//cmd/js_app"]);
