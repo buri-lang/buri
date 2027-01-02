@@ -382,9 +382,12 @@ impl<'a> Gen<'a> {
             };
             let key = node_key(e);
             for site in sites {
-                if site.at == rc::Position::Escape {
-                    marks.escape.insert(key);
-                    continue;
+                match site.at {
+                    rc::Position::Escape => {
+                        marks.escape.insert(key);
+                        continue;
+                    }
+                    rc::Position::Before | rc::Position::After | rc::Position::Rejected => {}
                 }
                 match site.target {
                     // A projection: the value this node produces is a second
@@ -2843,10 +2846,9 @@ impl<'a> Gen<'a> {
                 match value {
                     Expr::Index { .. } => {
                         let (wrapped, root_ident) = wrap_piece_of_chain(value);
-                        if root_ident.as_deref() == Some(name.as_str()) {
-                            wrapped
-                        } else {
-                            from_shared(wrapped)
+                        match root_ident.as_deref() == Some(name.as_str()) {
+                            true => wrapped,
+                            false => from_shared(wrapped),
                         }
                     }
                     other => from_shared(other),
@@ -3021,10 +3023,10 @@ impl<'a> Gen<'a> {
                 Expr::index(b, Expr::Num(F64(index.index() as f64)))
             }
             ExprKind::Index { base, index, .. } => {
-                let mut b = self.expr(base, out);
-                if matches!(b, Expr::Index { .. }) {
-                    b = wrap_piece_of_chain(b).0;
-                }
+                let b = match self.expr(base, out) {
+                    idx @ Expr::Index { .. } => wrap_piece_of_chain(idx).0,
+                    other => other,
+                };
                 let i = self.expr(index, out);
                 // `xs[i]` is an `Option<T>`; `$list_getFlat` when `T` is
                 // not an `Option` too, as `list.get` is.
@@ -3033,23 +3035,24 @@ impl<'a> Gen<'a> {
                 } else {
                     "$list_get"
                 };
-                if can_be_shared(self.tables, &e.ty) {
-                    let b_ref = match &b {
-                        Expr::Ident(_) => b,
-                        _ => {
-                            let tmp = self.fresh();
-                            out.push(Stmt::Var {
-                                kind: VarKind::Const,
-                                name: tmp.clone(),
-                                init: Some(b),
-                            });
-                            Expr::ident(tmp)
-                        }
-                    };
-                    let elem = Expr::call(Expr::ident(get), vec![b_ref.clone(), i]);
-                    Expr::call(Expr::ident("$fromShared"), vec![b_ref, elem])
-                } else {
-                    Expr::call(Expr::ident(get), vec![b, i])
+                match can_be_shared(self.tables, &e.ty) {
+                    true => {
+                        let b_ref = match &b {
+                            Expr::Ident(_) => b,
+                            _ => {
+                                let tmp = self.fresh();
+                                out.push(Stmt::Var {
+                                    kind: VarKind::Const,
+                                    name: tmp.clone(),
+                                    init: Some(b),
+                                });
+                                Expr::ident(tmp)
+                            }
+                        };
+                        let elem = Expr::call(Expr::ident(get), vec![b_ref.clone(), i]);
+                        Expr::call(Expr::ident("$fromShared"), vec![b_ref, elem])
+                    }
+                    false => Expr::call(Expr::ident(get), vec![b, i]),
                 }
             }
             ExprKind::Block { stmts, tail } => {
@@ -3190,10 +3193,10 @@ impl<'a> Gen<'a> {
                 // `?` is the only early exit in the language. `.Err(e)` and
                 // `.None` are both the value itself, so the failure case
                 // returns what it matched.
-                let mut b = self.expr(base, out);
-                if matches!(b, Expr::Index { .. }) && can_be_shared(self.tables, &base.ty) {
-                    b = wrap_piece_of_chain(b).0;
-                }
+                let b = match (self.expr(base, out), can_be_shared(self.tables, &base.ty)) {
+                    (idx @ Expr::Index { .. }, true) => wrap_piece_of_chain(idx).0,
+                    (other, _) => other,
+                };
                 if let Some(nested) = self.option_nesting(&base.ty) {
                     let name = self.fresh();
                     out.push(Stmt::Var {
@@ -3218,12 +3221,14 @@ impl<'a> Gen<'a> {
                     name: name.clone(),
                     init: Some(b),
                 });
-                let err_ret = if self.func.marks.escape.contains(&node_key(e))
-                    && can_be_shared(self.tables, &base.ty)
-                {
-                    Expr::call(Expr::ident("$share"), vec![Expr::ident(name.clone())])
-                } else {
-                    Expr::ident(name.clone())
+                let err_ret = match (
+                    self.func.marks.escape.contains(&node_key(e)),
+                    can_be_shared(self.tables, &base.ty),
+                ) {
+                    (true, true) => {
+                        Expr::call(Expr::ident("$share"), vec![Expr::ident(name.clone())])
+                    }
+                    _ => Expr::ident(name.clone()),
                 };
                 out.push(Stmt::If {
                     cond: Expr::bin(
@@ -3234,13 +3239,12 @@ impl<'a> Gen<'a> {
                     then: vec![Stmt::Return(Some(err_ret))],
                     else_: Vec::new(),
                 });
-                if can_be_shared(self.tables, &e.ty) {
-                    Expr::call(
+                match can_be_shared(self.tables, &e.ty) {
+                    true => Expr::call(
                         Expr::ident("$pieceOf"),
                         vec![Expr::ident(name), Expr::Num(F64(1.0))],
-                    )
-                } else {
-                    Expr::index(Expr::ident(name), Expr::Num(F64(1.0)))
+                    ),
+                    false => Expr::index(Expr::ident(name), Expr::Num(F64(1.0))),
                 }
             }
             ExprKind::Prim { op, prim, args } => {
