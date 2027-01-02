@@ -138,6 +138,7 @@ struct PathState {
     assumed_disjunctions: Vec<AssumedDisjunction>,
     incomplete_assumptions: bool,
     saw_unsupported: bool,
+    over_approximated: bool,
 }
 
 /// Bounded path collection that tracks truncation explicitly (fail closed).
@@ -572,6 +573,7 @@ impl<'a> FunctionVerifier<'a> {
         });
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn record_fail_for_path(
         &mut self,
         diagnostics: &mut Diagnostics,
@@ -580,13 +582,15 @@ impl<'a> FunctionVerifier<'a> {
         name: Option<&str>,
         counterexample: Option<String>,
         saw_unsupported: bool,
+        over_approximated: bool,
     ) {
-        let status = match (counterexample.is_some(), saw_unsupported) {
-            (true, _) => ObligationStatus::Refuted,
-            (false, true) => ObligationStatus::Unsupported,
-            (false, false) => ObligationStatus::Unknown,
+        let (status, cex) = match (saw_unsupported, over_approximated, counterexample) {
+            (true, _, _) => (ObligationStatus::Unsupported, None),
+            (false, true, _) => (ObligationStatus::Unknown, None),
+            (false, false, Some(witness)) => (ObligationStatus::Refuted, Some(witness)),
+            (false, false, None) => (ObligationStatus::Unknown, None),
         };
-        self.record_fail_with_status(diagnostics, span, label, name, counterexample, status);
+        self.record_fail_with_status(diagnostics, span, label, name, cex, status);
     }
 
     fn record_fail(
@@ -597,7 +601,7 @@ impl<'a> FunctionVerifier<'a> {
         name: Option<&str>,
         counterexample: Option<String>,
     ) {
-        self.record_fail_for_path(diagnostics, span, label, name, counterexample, false);
+        self.record_fail_for_path(diagnostics, span, label, name, counterexample, false, false);
     }
 
     fn record_fail_with_status(
@@ -731,6 +735,7 @@ impl<'a> FunctionVerifier<'a> {
             assumed_disjunctions,
             incomplete_assumptions,
             saw_unsupported: false,
+            over_approximated: false,
         };
 
         crate::domain::note_verified_function();
@@ -850,6 +855,7 @@ impl<'a> FunctionVerifier<'a> {
                     &path_state.assumed_disjunctions,
                     path_state.incomplete_assumptions,
                     path_state.saw_unsupported,
+                    path_state.over_approximated,
                     ens,
                     post_scope,
                     &label,
@@ -1101,6 +1107,7 @@ impl<'a> FunctionVerifier<'a> {
                     oc.name.as_deref(),
                     None,
                     ps.saw_unsupported,
+                    ps.over_approximated,
                 );
             } else {
                 let label = format!("`onCrash` obligation of `{}`", func.name);
@@ -1111,6 +1118,7 @@ impl<'a> FunctionVerifier<'a> {
                     &ps.assumed_disjunctions,
                     ps.incomplete_assumptions,
                     ps.saw_unsupported,
+                    ps.over_approximated,
                     oc,
                     post_scope,
                     &label,
@@ -1162,6 +1170,7 @@ impl<'a> FunctionVerifier<'a> {
             assumed_disjunctions: Vec::new(),
             incomplete_assumptions: false,
             saw_unsupported: false,
+            over_approximated: false,
         };
         let dummy_env = Environment::default();
         let results =
@@ -1302,20 +1311,25 @@ impl<'a> FunctionVerifier<'a> {
             false => {}
         }
         match &expr.kind {
-            VerificationExpressionKind::Literal(lit) => {
-                let term = self
-                    .literal_to_term(lit)
-                    .unwrap_or_else(|| self.fresh_term("opaque_lit"));
-                BoundedPaths::single(state, term)
-            }
-            VerificationExpressionKind::Variable(var) => {
-                let term = state
-                    .environment
-                    .get(*var)
-                    .cloned()
-                    .unwrap_or_else(|| self.fresh_term("unbound"));
-                BoundedPaths::single(state, term)
-            }
+            VerificationExpressionKind::Literal(lit) => match self.literal_to_term(lit) {
+                Some(term) => BoundedPaths::single(state, term),
+                None => {
+                    let mut next = state;
+                    next.over_approximated = true;
+                    let term = self.fresh_term("opaque_lit");
+                    BoundedPaths::single(next, term)
+                }
+            },
+            VerificationExpressionKind::Variable(var) => match state.environment.get(*var).cloned()
+            {
+                Some(term) => BoundedPaths::single(state, term),
+                None => {
+                    let mut next = state;
+                    next.over_approximated = true;
+                    let term = self.fresh_term("unbound");
+                    BoundedPaths::single(next, term)
+                }
+            },
             VerificationExpressionKind::Constant(const_id) => {
                 let term = const_var(*const_id);
                 let mut next = state;
@@ -1473,6 +1487,7 @@ impl<'a> FunctionVerifier<'a> {
                     let result = match operator {
                         VerificationUnaryOperator::Negate => match &expr.type_ {
                             VerificationType::Primitive(Prim::F32 | Prim::F64 | Prim::U128) => {
+                                ps.over_approximated = true;
                                 self.fresh_term("neg_opaque")
                             }
                             VerificationType::Primitive(prim) => {
@@ -1503,7 +1518,10 @@ impl<'a> FunctionVerifier<'a> {
                             | VerificationType::Context { .. }
                             | VerificationType::Unit
                             | VerificationType::SelfType
-                            | VerificationType::Unknown => self.fresh_term("neg_opaque"),
+                            | VerificationType::Unknown => {
+                                ps.over_approximated = true;
+                                self.fresh_term("neg_opaque")
+                            }
                         },
                         VerificationUnaryOperator::LogicalNot => {
                             let res = self.fresh_term("not");
@@ -1521,6 +1539,7 @@ impl<'a> FunctionVerifier<'a> {
                             res
                         }
                         VerificationUnaryOperator::BitwiseNot => {
+                            ps.over_approximated = true;
                             let res = self.fresh_term("bitnot");
                             self.assume_path_type_invariants(&mut ps, &res, &expr.type_);
                             res
@@ -1538,8 +1557,10 @@ impl<'a> FunctionVerifier<'a> {
                 match arguments.len() == 2 {
                     true => {}
                     false => {
+                        let mut next = state;
+                        next.over_approximated = true;
                         let res = self.fresh_term("prim");
-                        return BoundedPaths::single(state, res);
+                        return BoundedPaths::single(next, res);
                     }
                 }
                 let lhs_paths =
@@ -1628,6 +1649,7 @@ impl<'a> FunctionVerifier<'a> {
                                         &ps.assumed_disjunctions,
                                         ps.incomplete_assumptions,
                                         ps.saw_unsupported,
+                                        ps.over_approximated,
                                         inv,
                                         inv_scope,
                                         &label,
@@ -1661,7 +1683,10 @@ impl<'a> FunctionVerifier<'a> {
                         | VerificationType::Context { .. }
                         | VerificationType::Unit
                         | VerificationType::SelfType
-                        | VerificationType::Unknown => self.fresh_term("field"),
+                        | VerificationType::Unknown => {
+                            ps.over_approximated = true;
+                            self.fresh_term("field")
+                        }
                     };
                     self.assume_path_type_invariants(&mut ps, &res, &expr.type_);
                     out.push(ps, res);
@@ -1820,7 +1845,8 @@ impl<'a> FunctionVerifier<'a> {
                     let idx_paths =
                         self.eval_expression(index, ps_b, entry_env, current_fn, diagnostics);
                     out.truncated |= idx_paths.truncated;
-                    for (ps, _) in idx_paths.paths {
+                    for (mut ps, _) in idx_paths.paths {
+                        ps.over_approximated = true;
                         let res = self.fresh_term("index_opt");
                         out.push(ps, res);
                     }
@@ -1928,6 +1954,8 @@ impl<'a> FunctionVerifier<'a> {
                             cfn.on_crash.is_empty(),
                         ) {
                             (false, false, _) | (false, _, false) => {
+                                let mut early_ps = early_ps;
+                                early_ps.over_approximated = true;
                                 let ret_term = self.fresh_term("early_ret");
                                 let ret_tag = Term::App(SYMBOL_TAG, vec![ret_term.clone()]);
                                 early_ps
@@ -1950,6 +1978,7 @@ impl<'a> FunctionVerifier<'a> {
                                         &early_ps.assumed_disjunctions,
                                         early_ps.incomplete_assumptions,
                                         early_ps.saw_unsupported,
+                                        early_ps.over_approximated,
                                         ens,
                                         post_scope,
                                         &label,
@@ -1993,6 +2022,7 @@ impl<'a> FunctionVerifier<'a> {
                                     .durability
                                     .discharge_sync_ok(&base_term, &ok_ps.solver);
                             }
+                            ok_ps.over_approximated = true;
                             let payload = self.fresh_term("try_ok");
                             self.assume_path_type_invariants(&mut ok_ps, &payload, &expr.type_);
                             out.push(ok_ps, payload);
@@ -2003,6 +2033,31 @@ impl<'a> FunctionVerifier<'a> {
                 out
             }
             VerificationExpressionKind::Call { callee, arguments } => {
+                if let VerificationCallee::Known {
+                    operation: KnownOperation::List(list_op),
+                    ..
+                } = callee
+                {
+                    if matches!(
+                        list_op,
+                        ListOperation::Fold
+                            | ListOperation::FoldCtx
+                            | ListOperation::Map
+                            | ListOperation::MapCtx
+                            | ListOperation::Filter
+                            | ListOperation::FilterCtx
+                    ) {
+                        return self.eval_higher_order_list_call(
+                            *list_op,
+                            arguments,
+                            &expr.type_,
+                            state,
+                            entry_env,
+                            current_fn,
+                            diagnostics,
+                        );
+                    }
+                }
                 let mut current_paths = vec![(state, Vec::with_capacity(arguments.len()))];
                 let mut truncated = false;
                 for arg in arguments {
@@ -2065,17 +2120,21 @@ impl<'a> FunctionVerifier<'a> {
                     },
                     None => {}
                 }
+                let mut next = state;
+                next.over_approximated = true;
                 let res = self.fresh_term("fn_val");
-                BoundedPaths::single(state, res)
+                BoundedPaths::single(next, res)
             }
             VerificationExpressionKind::Lambda {
                 parameters, body, ..
             } => {
                 // Verify the lambda body under fresh parameter values so broken
                 // invariants, overflow, div-by-zero, or preconditions inside lambdas are caught.
-                // Pass `None` for `current_fn` so `?` inside a lambda never checks the enclosing
-                // function's `ensures`/`onCrash`; propagate truncation and dirty writes back out.
+                // Mark `over_approximated = true` because standalone lambda parameters are
+                // unconstrained symbolic values, so unproved checks emit `Unknown` rather than
+                // fabricated `Refuted` counterexamples.
                 let mut lambda_ps = state.clone();
+                lambda_ps.over_approximated = true;
                 for &pvar in parameters {
                     let pt = self.fresh_term("lambda_param");
                     match current_fn.and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar)) {
@@ -2140,7 +2199,10 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationPrimitiveOperator::Multiply => {
                 // Never apply exact mathematical ring axioms to IEEE-754 floats.
                 match matches!(primitive, Prim::F32 | Prim::F64) {
-                    true => return self.fresh_term("float_arith"),
+                    true => {
+                        ps.over_approximated = true;
+                        return self.fresh_term("float_arith");
+                    }
                     false => {}
                 }
                 let result = if operator == VerificationPrimitiveOperator::Add {
@@ -2176,6 +2238,7 @@ impl<'a> FunctionVerifier<'a> {
                                 None,
                                 None,
                                 ps.saw_unsupported,
+                                ps.over_approximated,
                             );
                         }
                         false => {}
@@ -2260,6 +2323,7 @@ impl<'a> FunctionVerifier<'a> {
                             }
                             q
                         } else {
+                            ps.over_approximated = true;
                             let res = self.fresh_term("rem");
                             self.assume_type_invariants(
                                 solver,
@@ -2280,6 +2344,7 @@ impl<'a> FunctionVerifier<'a> {
                     }
                     None => match primitive == Prim::U128 {
                         true => {
+                            ps.over_approximated = true;
                             self.record_fail(
                                 diagnostics,
                                 span,
@@ -2289,7 +2354,10 @@ impl<'a> FunctionVerifier<'a> {
                             );
                             self.fresh_term("div_u128")
                         }
-                        false => self.fresh_term("div_other"),
+                        false => {
+                            ps.over_approximated = true;
+                            self.fresh_term("div_other")
+                        }
                     },
                 }
             }
@@ -2320,7 +2388,9 @@ impl<'a> FunctionVerifier<'a> {
                         },
                         None => {}
                     },
-                    true => {}
+                    true => {
+                        ps.over_approximated = true;
+                    }
                 }
                 res
             }
@@ -2329,6 +2399,7 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationPrimitiveOperator::BitwiseAnd
             | VerificationPrimitiveOperator::BitwiseOr
             | VerificationPrimitiveOperator::BitwiseXor => {
+                ps.over_approximated = true;
                 let res = self.fresh_term("op");
                 let _ = self.assume_type_invariants(
                     &mut ps.solver,
@@ -2339,6 +2410,275 @@ impl<'a> FunctionVerifier<'a> {
                 res
             }
         }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn eval_higher_order_list_call(
+        &mut self,
+        list_op: ListOperation,
+        arguments: &[VerificationExpression],
+        result_type: &VerificationType,
+        state: PathState,
+        entry_env: &Environment,
+        current_fn: Option<&VerificationFunction>,
+        diagnostics: &mut Diagnostics,
+    ) -> BoundedPaths {
+        let (is_fold, is_map, is_ctx, callback_idx, init_idx) = match list_op {
+            ListOperation::Fold => (true, false, false, 1usize, Some(2usize)),
+            ListOperation::FoldCtx => (true, false, true, 2usize, Some(3usize)),
+            ListOperation::Map => (false, true, false, arguments.len().saturating_sub(1), None),
+            ListOperation::MapCtx => (false, true, true, arguments.len().saturating_sub(1), None),
+            ListOperation::Filter => (false, false, false, arguments.len().saturating_sub(1), None),
+            ListOperation::FilterCtx => {
+                (false, false, true, arguments.len().saturating_sub(1), None)
+            }
+            ListOperation::Length
+            | ListOperation::IsEmpty
+            | ListOperation::Get
+            | ListOperation::At
+            | ListOperation::Push
+            | ListOperation::PushFront
+            | ListOperation::Concat
+            | ListOperation::Reverse
+            | ListOperation::Take
+            | ListOperation::Drop
+            | ListOperation::Slice => {
+                let mut next = state;
+                next.over_approximated = true;
+                let res = self.fresh_term("known_call");
+                self.assume_path_type_invariants(&mut next, &res, result_type);
+                return BoundedPaths::single(next, res);
+            }
+        };
+
+        // Evaluate all non-callback arguments first so list emptiness / length is known
+        // before deciding whether the callback is reachable.
+        let mut current_paths: Vec<(PathState, Vec<Option<Term>>)> =
+            vec![(state, vec![None; arguments.len()])];
+        let mut truncated = false;
+        for (idx, arg) in arguments.iter().enumerate() {
+            if idx == callback_idx {
+                continue;
+            }
+            let mut next_paths = Vec::new();
+            for (ps, vals) in current_paths {
+                let evaluated = self.eval_expression(arg, ps, entry_env, current_fn, diagnostics);
+                truncated |= evaluated.truncated;
+                for (ps2, v) in evaluated.paths {
+                    match next_paths.len() < MAX_PATHS {
+                        true => {
+                            let mut next_v = vals.clone();
+                            next_v[idx] = Some(v);
+                            next_paths.push((ps2, next_v));
+                        }
+                        false => {
+                            truncated = true;
+                        }
+                    }
+                }
+            }
+            current_paths = next_paths;
+        }
+
+        let mut out = BoundedPaths::empty();
+        out.truncated = truncated;
+        for (mut ps, arg_terms) in current_paths {
+            let Some(xs_term) = arg_terms.first().and_then(|t| t.clone()) else {
+                ps.over_approximated = true;
+                let res = self.fresh_term("list_ho");
+                self.assume_path_type_invariants(&mut ps, &res, result_type);
+                out.push(ps, res);
+                continue;
+            };
+            let ctx_term = match is_ctx {
+                true => arg_terms.get(1).and_then(|t| t.clone()),
+                false => None,
+            };
+            let init_term = init_idx.and_then(|i| arg_terms.get(i).and_then(|t| t.clone()));
+
+            let len = Term::App(SYMBOL_LEN, vec![xs_term.clone()]);
+            ps.solver.assume(Fact::Le(Term::Const(0), len.clone()));
+
+            // 1. Empty list (`xs.length() == 0`): callback is unreachable.
+            if ps
+                .solver
+                .prove(&Fact::Eq(len.clone(), Term::Const(0)))
+                .is_some()
+            {
+                if is_fold {
+                    if let Some(init) = init_term {
+                        out.push(ps, init);
+                        continue;
+                    }
+                } else {
+                    let res = self.fresh_term("list_empty_ho");
+                    let res_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
+                    ps.solver.assume(Fact::Eq(res_len, Term::Const(0)));
+                    self.assume_path_type_invariants(&mut ps, &res, result_type);
+                    out.push(ps, res);
+                    continue;
+                }
+            }
+
+            // 2. Non-empty / unconstrained list: check callback under `len > 0`.
+            let is_singleton = ps
+                .solver
+                .prove(&Fact::Eq(len.clone(), Term::Const(1)))
+                .is_some();
+            let mut non_empty_ps = ps.clone();
+            non_empty_ps
+                .solver
+                .assume(Fact::Lt(Term::Const(0), len.clone()));
+            let mut singleton_fold_result: Option<(PathState, Term)> = None;
+            if !non_empty_ps.solver.is_contradictory() {
+                if let Some(cb_expr) = arguments.get(callback_idx) {
+                    match &cb_expr.kind {
+                        VerificationExpressionKind::Lambda {
+                            parameters, body, ..
+                        } => {
+                            let mut cb_ps = non_empty_ps;
+                            let raw_elem =
+                                Term::App(SYMBOL_AT, vec![xs_term.clone(), Term::Const(0)]);
+                            let elem_term = cb_ps.solver.equal_var(&raw_elem).unwrap_or(raw_elem);
+                            if is_singleton {
+                                let bound_terms: Vec<Option<Term>> = match (is_fold, is_ctx) {
+                                    (true, false) => vec![init_term.clone(), Some(elem_term)],
+                                    (true, true) => {
+                                        vec![ctx_term.clone(), init_term.clone(), Some(elem_term)]
+                                    }
+                                    (false, false) => vec![Some(elem_term)],
+                                    (false, true) => vec![ctx_term.clone(), Some(elem_term)],
+                                };
+                                for (pidx, &pvar) in parameters.iter().enumerate() {
+                                    let pt = match bound_terms.get(pidx).and_then(|t| t.clone()) {
+                                        Some(t) => t,
+                                        None => {
+                                            cb_ps.over_approximated = true;
+                                            self.fresh_term("lambda_param")
+                                        }
+                                    };
+                                    if let Some(local) = current_fn
+                                        .and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar))
+                                    {
+                                        self.assume_path_type_invariants(
+                                            &mut cb_ps,
+                                            &pt,
+                                            &local.type_,
+                                        );
+                                    }
+                                    cb_ps.environment = cb_ps.environment.with(pvar, pt);
+                                }
+                            } else {
+                                cb_ps.over_approximated = true;
+                                for &pvar in parameters {
+                                    let pt = self.fresh_term("lambda_param");
+                                    if let Some(local) = current_fn
+                                        .and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar))
+                                    {
+                                        self.assume_path_type_invariants(
+                                            &mut cb_ps,
+                                            &pt,
+                                            &local.type_,
+                                        );
+                                    }
+                                    cb_ps.environment = cb_ps.environment.with(pvar, pt);
+                                }
+                            }
+                            let prev_lambda_dirty = self.lambda_dirty_early_exit;
+                            self.lambda_dirty_early_exit = false;
+                            let cb_res =
+                                self.eval_expression(body, cb_ps, entry_env, None, diagnostics);
+                            let early_dirty = self.lambda_dirty_early_exit;
+                            self.lambda_dirty_early_exit = prev_lambda_dirty;
+                            out.truncated |= cb_res.truncated;
+                            let cb_dirty = early_dirty
+                                || cb_res
+                                    .paths
+                                    .iter()
+                                    .any(|(lps, _)| lps.durability.is_dirty());
+                            if cb_dirty {
+                                ps.durability.mark_unknown_dirty();
+                            }
+                            if is_singleton
+                                && is_fold
+                                && !cb_res.truncated
+                                && cb_res.paths.len() == 1
+                            {
+                                let (cb_end, cb_val) = cb_res.paths.into_iter().next().unwrap();
+                                let mut exact_ps = ps.clone();
+                                exact_ps.solver = cb_end.solver;
+                                exact_ps.collection_frames = cb_end.collection_frames;
+                                exact_ps.assumed_foralls = cb_end.assumed_foralls;
+                                exact_ps.assumed_disjunctions = cb_end.assumed_disjunctions;
+                                exact_ps.over_approximated |= cb_end.over_approximated;
+                                exact_ps.saw_unsupported |= cb_end.saw_unsupported;
+                                exact_ps.incomplete_assumptions |= cb_end.incomplete_assumptions;
+                                singleton_fold_result = Some((exact_ps, cb_val));
+                            }
+                        }
+                        VerificationExpressionKind::Literal(_)
+                        | VerificationExpressionKind::Variable(_)
+                        | VerificationExpressionKind::Constant(_)
+                        | VerificationExpressionKind::Let { .. }
+                        | VerificationExpressionKind::If { .. }
+                        | VerificationExpressionKind::Match { .. }
+                        | VerificationExpressionKind::And { .. }
+                        | VerificationExpressionKind::Or { .. }
+                        | VerificationExpressionKind::Try { .. }
+                        | VerificationExpressionKind::Unary { .. }
+                        | VerificationExpressionKind::Primitive { .. }
+                        | VerificationExpressionKind::Struct { .. }
+                        | VerificationExpressionKind::Field { .. }
+                        | VerificationExpressionKind::Enum { .. }
+                        | VerificationExpressionKind::Tuple(_)
+                        | VerificationExpressionKind::TupleIndex { .. }
+                        | VerificationExpressionKind::Array { .. }
+                        | VerificationExpressionKind::Index { .. }
+                        | VerificationExpressionKind::Call { .. }
+                        | VerificationExpressionKind::FunctionReference { .. }
+                        | VerificationExpressionKind::Forall { .. }
+                        | VerificationExpressionKind::Old(_)
+                        | VerificationExpressionKind::Unsupported { .. } => {
+                            let cb_res = self.eval_expression(
+                                cb_expr,
+                                non_empty_ps,
+                                entry_env,
+                                current_fn,
+                                diagnostics,
+                            );
+                            out.truncated |= cb_res.truncated;
+                            if cb_res
+                                .paths
+                                .iter()
+                                .any(|(lps, _)| lps.durability.is_dirty())
+                            {
+                                ps.durability.mark_unknown_dirty();
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let Some((exact_ps, exact_val)) = singleton_fold_result {
+                out.push(exact_ps, exact_val);
+                continue;
+            }
+
+            ps.over_approximated = true;
+            let res = self.fresh_term("list_ho");
+            self.assume_path_type_invariants(&mut ps, &res, result_type);
+            if !is_fold {
+                let res_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
+                ps.solver.assume(Fact::Le(Term::Const(0), res_len.clone()));
+                if is_map {
+                    ps.solver.assume(Fact::Eq(res_len, len));
+                } else {
+                    ps.solver.assume(Fact::Le(res_len, len));
+                }
+            }
+            out.push(ps, res);
+        }
+        out
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -2477,12 +2817,14 @@ impl<'a> FunctionVerifier<'a> {
                     },
                     KnownOperation::Path(PathOperation::Parent) => match arg_terms.first() {
                         Some(path) => {
+                            ps.over_approximated = true;
                             let parent = Term::App(SYMBOL_PATH_PARENT, vec![path.clone()]);
                             return BoundedPaths::single(ps, parent);
                         }
                         None => {}
                     },
                     KnownOperation::FileSystem(fs_op) => {
+                        ps.over_approximated = true;
                         let res = self.fresh_term("fs_res");
                         match self.assume_type_invariants(
                             solver,
@@ -2608,7 +2950,9 @@ impl<'a> FunctionVerifier<'a> {
                                         Some(_) => {
                                             solver.assume(Fact::Eq(res.clone(), def.clone()));
                                         }
-                                        None => {}
+                                        None => {
+                                            ps.over_approximated = true;
+                                        }
                                     },
                                 }
                                 match self.assume_type_invariants(
@@ -2804,6 +3148,7 @@ impl<'a> FunctionVerifier<'a> {
                     },
                     KnownOperation::List(_) | KnownOperation::Set(_) | KnownOperation::Map(_) => {}
                 }
+                ps.over_approximated = true;
                 let res = self.fresh_term("known_call");
                 self.assume_path_type_invariants(&mut ps, &res, result_type);
                 BoundedPaths::single(ps, res)
@@ -2820,7 +3165,10 @@ impl<'a> FunctionVerifier<'a> {
                 self.assume_path_type_invariants(&mut ps, &res, result_type);
                 let callee_fn = match callee_fn {
                     Some(callee_fn) => callee_fn,
-                    None => return BoundedPaths::single(ps, res),
+                    None => {
+                        ps.over_approximated = true;
+                        return BoundedPaths::single(ps, res);
+                    }
                 };
                 // Build a fresh immutable environment strictly for this callee.
                 let mut callee_env = Environment::default();
@@ -2838,12 +3186,16 @@ impl<'a> FunctionVerifier<'a> {
                         &ps.assumed_disjunctions,
                         ps.incomplete_assumptions,
                         ps.saw_unsupported,
+                        ps.over_approximated,
                         req,
                         callee_pre_scope,
                         &label,
                         diagnostics,
                     );
                 }
+                // After checking callee preconditions, the return value is abstracted
+                // by its contract summary rather than exact body execution.
+                ps.over_approximated = true;
                 let mut self_measure_checked = false;
                 if Some(*function) == self.current_function {
                     if let Some(rec) = current_fn.and_then(|cfn| cfn.recurses.as_ref()) {
@@ -2936,12 +3288,14 @@ impl<'a> FunctionVerifier<'a> {
                     false => ps.durability.mark_unknown_dirty(),
                     true => {}
                 }
+                ps.over_approximated = true;
                 let res = self.fresh_term("trait_call");
                 self.assume_path_type_invariants(&mut ps, &res, result_type);
                 BoundedPaths::single(ps, res)
             }
             VerificationCallee::RefinementProject | VerificationCallee::Opaque { .. } => {
                 ps.durability.mark_unknown_dirty();
+                ps.over_approximated = true;
                 let res = self.fresh_term("opaque_call");
                 self.assume_path_type_invariants(&mut ps, &res, result_type);
                 BoundedPaths::single(ps, res)
@@ -3118,6 +3472,7 @@ impl<'a> FunctionVerifier<'a> {
         assumed_disjunctions: &[AssumedDisjunction],
         incomplete_assumptions: bool,
         saw_unsupported: bool,
+        over_approximated: bool,
         clause: &VerificationClause,
         scope: EvaluationScope<'_>,
         label: &str,
@@ -3165,11 +3520,13 @@ impl<'a> FunctionVerifier<'a> {
                 // all active path assumptions; otherwise report `Unknown` / `Unsupported`.
                 let allow_counterexample = match (
                     incomplete_assumptions,
+                    saw_unsupported,
+                    over_approximated,
                     assumed_foralls.is_empty(),
                     collection_frames.is_empty(),
                     assumed_disjunctions.is_empty(),
                 ) {
-                    (false, true, true, true) => true,
+                    (false, false, false, true, true, true) => true,
                     _ => false,
                 };
                 let counterexample = match allow_counterexample {
@@ -3187,6 +3544,7 @@ impl<'a> FunctionVerifier<'a> {
                     clause.name.as_deref(),
                     counterexample,
                     clause_unsupported,
+                    over_approximated || incomplete_assumptions,
                 );
             }
         }
@@ -3566,11 +3924,13 @@ impl<'a> FunctionVerifier<'a> {
             None => {
                 let allow_counterexample = match (
                     ps.incomplete_assumptions,
+                    ps.saw_unsupported,
+                    ps.over_approximated,
                     ps.assumed_foralls.is_empty(),
                     ps.collection_frames.is_empty(),
                     ps.assumed_disjunctions.is_empty(),
                 ) {
-                    (false, true, true, true) => true,
+                    (false, false, false, true, true, true) => true,
                     _ => false,
                 };
                 let counterexample = match allow_counterexample {
@@ -3590,6 +3950,7 @@ impl<'a> FunctionVerifier<'a> {
                     None,
                     counterexample,
                     ps.saw_unsupported,
+                    ps.over_approximated || ps.incomplete_assumptions,
                 );
             }
         }
@@ -6627,6 +6988,213 @@ export fn makeInvalid(): Outer {
         assert!(
             d_bad.has_errors(),
             "invalid Session construction inside contract-free wrapper must fail closed"
+        );
+    }
+
+    #[test]
+    fn refutation_soundness_and_higher_order_list_semantics() {
+        // 1. Empty-fold (`//fold` repro): callback is unreachable and initial accumulator is exact -> Proved.
+        let (d_empty, r_empty) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+export fn sum<C: Allocator>(ctx: C, xs: [[Int]]): Int
+    requires (xs.length() == 0)
+    ensures (return >= 0)
+{
+    xs.foldCtx(ctx, fn(c, total, row) => total + row.length(), 0)
+}
+export fn emptyMap<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (xs.length() == 0)
+    ensures (return.length() == 0)
+{
+    xs.mapCtx(ctx, fn(c, x) => x + 1)
+}
+export fn emptyFilter<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (xs.length() == 0)
+    ensures (return.length() == 0)
+{
+    xs.filterCtx(ctx, fn(c, x) => (1 / x) > 0)
+}
+"#,
+        );
+        assert!(
+            !d_empty.has_errors(),
+            "empty foldCtx/mapCtx/filterCtx must verify cleanly: {:?}",
+            d_empty.items
+        );
+        assert!(
+            r_empty.obligations.iter().all(|o| o.status.is_proved()),
+            "all empty-collection obligations must be Proved: {:?}",
+            r_empty.obligations
+        );
+
+        // 2. Non-empty / unconstrained list with unmodeled fold accumulator -> Unknown (NEVER fabricated Refuted).
+        let (d_uncon, r_uncon) = verify_source(
+            r#"from "platform/effect" import { Allocator };
+export fn sumUnconstrained<C: Allocator>(ctx: C, xs: [[Int]]): Int
+    ensures (return >= 0)
+{
+    xs.foldCtx(ctx, fn(c, total, row) => total + row.length(), 0)
+}
+"#,
+        );
+        assert!(
+            d_uncon.has_errors(),
+            "unconstrained foldCtx must fail closed"
+        );
+        assert!(
+            r_uncon
+                .obligations
+                .iter()
+                .all(|o| o.status != ObligationStatus::Refuted),
+            "unconstrained foldCtx must NEVER fabricate Refuted: {:?}",
+            r_uncon.obligations
+        );
+        assert!(
+            r_uncon
+                .obligations
+                .iter()
+                .any(|o| o.status == ObligationStatus::Unknown && o.counterexample.is_none()),
+            "unconstrained foldCtx must report Unknown without a fabricated witness: {:?}",
+            r_uncon.obligations
+        );
+
+        // 3. Concrete reachable failing callback on a single-element list -> Refuted with valid witness.
+        let (d_single, r_single) = verify_source(
+            r#"export fn singleOverflow(x: Int): Int
+    ensures (return >= 0)
+{
+    [x].fold(fn(acc, e) => acc + e, 1)
+}
+"#,
+        );
+        assert!(
+            d_single.has_errors(),
+            "singleton overflowing fold must fail"
+        );
+        assert!(
+            r_single
+                .obligations
+                .iter()
+                .any(|o| o.status == ObligationStatus::Refuted && o.counterexample.is_some()),
+            "concrete reachable singleton callback failure must emit Refuted with witness: {:?}",
+            r_single.obligations
+        );
+
+        // 4. Opaque/unconstrained helper return failing a postcondition -> Unknown, NOT Refuted.
+        let (d_helper, r_helper) = verify_source(
+            r#"fn helper(x: Int): Int { x }
+export fn callsHelper(x: Int): Int
+    ensures (return >= 0)
+{
+    helper(x)
+}
+"#,
+        );
+        assert!(
+            d_helper.has_errors(),
+            "unconstrained helper must fail closed"
+        );
+        let helper_ens: Vec<_> = r_helper
+            .obligations
+            .iter()
+            .filter(|o| o.item == "callsHelper" && o.label.contains("ensures"))
+            .collect();
+        assert!(
+            !helper_ens.is_empty()
+                && helper_ens
+                    .iter()
+                    .all(|o| o.status == ObligationStatus::Unknown && o.counterexample.is_none()),
+            "helper call without exact body semantics must emit Unknown, not Refuted: {helper_ens:?}"
+        );
+
+        // 5. Unsupported construct failing a postcondition -> Unsupported, NEVER Refuted.
+        {
+            let checked = crate::lower::tests::check_source_for_tests(
+                r#"export fn usesUnsupported(x: Int): Int
+    ensures (return > 0)
+{
+    x
+}
+export fn usesBitwise(x: Int): Int
+    ensures (return > 0)
+{
+    x & 1
+}
+"#,
+            );
+            let mut prog = crate::lower::lower_program(&checked);
+            for func in prog.functions.values_mut() {
+                if func.name == "usesUnsupported" {
+                    let span = func.span;
+                    let orig_body = func.body.clone().unwrap();
+                    func.body = Some(crate::ir::VerificationExpression {
+                        kind: crate::ir::VerificationExpressionKind::Let {
+                            pattern: crate::ir::VerificationPattern {
+                                kind: crate::ir::VerificationPatternKind::Wildcard,
+                                type_: crate::ir::VerificationType::Unit,
+                                span,
+                            },
+                            value: Box::new(crate::ir::VerificationExpression {
+                                kind: crate::ir::VerificationExpressionKind::Unsupported {
+                                    reason: "synthetic unsupported node",
+                                },
+                                type_: crate::ir::VerificationType::Unit,
+                                span,
+                            }),
+                            body: Box::new(orig_body),
+                        },
+                        type_: func.return_type.clone(),
+                        span,
+                    });
+                }
+            }
+            let mut d_unsup = Diagnostics::new();
+            let r_unsup = verify_program(&prog, &checked, None, &mut d_unsup);
+            assert!(d_unsup.has_errors());
+            assert!(
+                r_unsup
+                    .obligations
+                    .iter()
+                    .all(|o| o.status != ObligationStatus::Refuted),
+                "unsupported and unmodeled bitwise ops must NEVER fabricate Refuted: {:?}",
+                r_unsup.obligations
+            );
+            assert!(
+                r_unsup.obligations.iter().any(|o| {
+                    o.item == "usesUnsupported"
+                        && o.status == ObligationStatus::Unsupported
+                        && o.counterexample.is_none()
+                }),
+                "real unsupported construct must emit Unsupported without witness: {:?}",
+                r_unsup.obligations
+            );
+        }
+
+        // 6. Refinement proof failure without concrete witness -> Unknown, NOT Refuted.
+        let (d_ref, r_ref) = verify_source(
+            r#"export struct Conc { export v: Int }
+refinement BadRef {
+    project(c: Conc): Int { c.v }
+    init bad(): Conc { v: 1 } => 2;
+}
+"#,
+        );
+        assert!(d_ref.has_errors());
+        assert!(
+            r_ref
+                .obligations
+                .iter()
+                .all(|o| o.status != ObligationStatus::Refuted),
+            "refinement failure without concrete witness must report Unknown, not Refuted: {:?}",
+            r_ref.obligations
+        );
+        assert!(
+            r_ref
+                .obligations
+                .iter()
+                .any(|o| o.status == ObligationStatus::Unknown),
+            "refinement failure must emit Unknown: {:?}",
+            r_ref.obligations
         );
     }
 }

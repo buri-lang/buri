@@ -643,7 +643,26 @@ fn search_branch_model(env: &[Fact], neg_goal: &[Fact]) -> Option<HashMap<Term, 
             (true, false) => {
                 let mut rhs_atoms = Vec::new();
                 collect_term_atoms(rhs, &mut rhs_atoms);
-                match rhs_atoms.contains(lhs) {
+                let creates_cycle = {
+                    let mut stack = rhs_atoms;
+                    let mut visited: Vec<Term> = Vec::new();
+                    let mut reaches_lhs = false;
+                    while let Some(cur) = stack.pop() {
+                        if &cur == lhs {
+                            reaches_lhs = true;
+                            break;
+                        }
+                        if visited.contains(&cur) {
+                            continue;
+                        }
+                        visited.push(cur.clone());
+                        if let Some((_, def_rhs)) = derived.iter().find(|(d, _)| d == &cur) {
+                            collect_term_atoms(def_rhs, &mut stack);
+                        }
+                    }
+                    reaches_lhs
+                };
+                match creates_cycle {
                     false => {
                         derived_set.push(lhs.clone());
                         derived.push((lhs.clone(), rhs.clone()));

@@ -1431,8 +1431,11 @@ impl<'a> RefinementChecker<'a> {
                 | ListOperation::Take
                 | ListOperation::Drop
                 | ListOperation::Fold
+                | ListOperation::FoldCtx
                 | ListOperation::Filter
-                | ListOperation::Map,
+                | ListOperation::FilterCtx
+                | ListOperation::Map
+                | ListOperation::MapCtx,
             )
             | KnownOperation::String(_)
             | KnownOperation::Set(_)
@@ -1812,7 +1815,7 @@ impl<'a> RefinementChecker<'a> {
                                 kind: "invariant",
                                 label: msg,
                                 engine: "builtin",
-                                status: ObligationStatus::Refuted,
+                                status: ObligationStatus::Unknown,
                                 executability: Executability::ProofOnly,
                                 span,
                                 counterexample: None,
@@ -1842,7 +1845,7 @@ impl<'a> RefinementChecker<'a> {
     }
 
     fn record_fail(&mut self, diagnostics: &mut Diagnostics, span: Span, label: &str) {
-        self.record_fail_with_status(diagnostics, span, label, ObligationStatus::Refuted);
+        self.record_fail_with_status(diagnostics, span, label, ObligationStatus::Unknown);
     }
 
     fn record_fail_with_status(

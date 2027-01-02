@@ -463,8 +463,8 @@ refinement Example {
     );
     let bad_json = String::from_utf8_lossy(&bad_out.stdout);
     assert!(
-        bad_json.contains("\"status\":\"refuted\"") && bad_json.contains("invariant"),
-        "expected refuted invariant obligation in JSON, got:\n{bad_json}"
+        bad_json.contains("\"status\":\"unknown\"") && bad_json.contains("invariant"),
+        "expected unknown invariant obligation in JSON, got:\n{bad_json}"
     );
 
     let ref_inv_ok = Scratch::new("refinement-init-invariant-ok");

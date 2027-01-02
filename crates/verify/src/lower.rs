@@ -1714,8 +1714,11 @@ fn classify_known_function(checked: &Checked, function_id: FnId) -> Option<Known
             "drop" => ListOperation::Drop,
             "slice" => ListOperation::Slice,
             "fold" => ListOperation::Fold,
+            "foldCtx" => ListOperation::FoldCtx,
             "filter" => ListOperation::Filter,
+            "filterCtx" => ListOperation::FilterCtx,
             "map" => ListOperation::Map,
+            "mapCtx" => ListOperation::MapCtx,
             _ => return None,
         }));
     }
