@@ -472,6 +472,33 @@ export fn divUnderDisj(x: Int): Int
             &s.buri(&["verify", "--force", "//lib/m"]),
         );
     }
+
+    // Regression test: `buri verify --json` summary counts must match the serialized
+    // `"obligations"` list 1-for-1 even for nested expressions sharing the same start
+    // `line:col` with different `span.end` (e.g. `a + b + c`).
+    {
+        let s = Scratch::new("verify-json-summary-parity");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn addThree(a: Int, b: Int, c: Int): Int
+    requires (0 <= a && a <= 10 && 0 <= b && b <= 10 && 0 <= c && c <= 10)
+    ensures (return == a + b + c)
+{
+    a + b + c
+}
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+        assert_verify_ok("verify-json-summary-parity", &out);
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        // `addThree` has 3 distinct merged obligation IDs at line:col:
+        // overflow@5:5 (merged a+b and a+b+c), underflow@5:5, ensures[0]@3:5.
+        assert!(
+            stdout.contains("\"summary\":{\"proved\":3,\"inductively_proved\":0,\"bounded\":0,\"refuted\":0,\"unknown\":0,\"unsupported\":0,\"skipped\":0}"),
+            "JSON summary counts must equal the number of serialized obligations (3, not 5):\n{stdout}"
+        );
+    }
 }
 
 #[test]
