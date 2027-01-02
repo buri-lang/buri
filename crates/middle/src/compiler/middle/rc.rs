@@ -401,9 +401,10 @@ pub struct FuncPlan {
     pub unclassified: Vec<Ty>,
     /// Projections whose duplicating use may be answered by asking the parent
     /// rather than unconditionally: the node is a field or element read, and
-    /// the local is a parent this expression is the last use of. Empty unless
+    /// `Some(local)` is a dying local root while `None` inherits from the
+    /// immediate temporary base expression (`$pieceOf`). Empty unless
     /// [`Options::sharing`] is on.
-    pub inherits: Vec<(NodeId, LocalId)>,
+    pub inherits: Vec<(NodeId, Option<LocalId>)>,
     /// The fields a native functional update **moves** out of its dying base:
     /// the update's node, and the index of a field it replaces whose one read
     /// took the base's count rather than a new one. `lower` releases the old
@@ -3665,7 +3666,7 @@ struct Scan<'a> {
     /// What the `let` being scanned binds, kept for the next one.
     binds: Vec<LocalId>,
     /// [`FuncPlan::inherits`], as it is found.
-    inherits: Vec<(NodeId, LocalId)>,
+    inherits: Vec<(NodeId, Option<LocalId>)>,
     /// The right operand of a `&&` or `||` that is itself one, set as the
     /// scan steps into it. [`Scan::short_circuit`] reads it.
     chain_link: Option<NodeId>,
@@ -4034,34 +4035,41 @@ impl Scan<'_> {
         // shape, the answer is the same both times, and a caller that could
         // pass a different one is a way for the mode and the count to disagree.
         let takes = self.tail_shaped_base(base) || fresh(base, self.lends);
-        // A projection out of a value **no name reaches** is not a second
-        // reference to anything: the base is a temporary this expression just
-        // made, the projection is what survives it, and there is nobody left to
-        // read the base again. `core/buri/ast`'s `typeList` is the shape —
-        // `types.foldCtx(ctx, …, (out, false)).0`, where the fold answers a
-        // fresh `(Out, Bool)` and the `.0` is the whole of what is kept — and
-        // marking what came out of it made the next push into that `Out` copy
-        // the whole list, once per type printed.
+        // A projection out of a newly-allocated literal container (`StructLit`,
+        // `Tuple`, `EnumLit`, etc.) is never shared by the container itself
+        // (any shared fields were already marked when placed inside it).
+        //
+        // Any *other* temporary base — such as a function call
+        // (`node.log.members().voters`), `if`, `match`, block, or `?` — may
+        // return a value that is already marked `$shared`, so we cannot drop
+        // the mark statically; instead we propagate sharing from the base
+        // (`inherits` with `None` -> `$pieceOf(base, index)`), which marks the
+        // field iff the base is `$shared` and leaves fresh unshared temporaries
+        // like `types.foldCtx(...).0` unmarked with zero copies.
         //
         // `sharing` only. On the native branch the increment is a count
         // somebody has to give back, and [`fresh`] is one half of the pair
         // that says who; [`Scan::drop_temporary`] is the other.
-        let nameless = self.opts.sharing
-            && fresh(base, self.lends)
-            && borrowed_root(base, self.lends).is_none();
+        let nameless = self.opts.sharing && unshared_alloc(base);
         // A field a native functional update moves out of its dying base takes
         // the base's count for it rather than a new one ([`Scan::moves_out`]).
         let moved = mode == Mode::Own && !takes && self.moves_out(e, base);
         if (mode == Mode::Own || takes) && self.counted_ty(&e.ty.clone()) && !nameless && !moved {
             self.push(id, Position::After, RcOp::IncRef, Target::Node(id));
             // Perceus's drop specialisation, with the answer deferred: a field
-            // read out of a parent this expression is the last use of is a
-            // second reference only if the parent was one.
-            if self.opts.sharing {
+            // read out of a dying owned parent or a fresh temporary is a second
+            // reference only if that parent (or an intermediate holder on the
+            // projection chain) was marked `$shared`. A `lent` call
+            // (`list.at`/`list.get`) returns an unmarked element of a
+            // potentially live/shared list, so projections out of one must be
+            // marked unconditionally.
+            if self.opts.sharing && !self.lent_rooted(base) {
                 if let Some(root) = borrowed_root(base, self.lends) {
                     if self.owned.contains(&root) && (base_dead || self.hands_on(e, base)) {
-                        self.inherits.push((id, root));
+                        self.inherits.push((id, Some(root)));
                     }
+                } else if fresh(base, self.lends) {
+                    self.inherits.push((id, None));
                 }
             }
         }
@@ -4969,7 +4977,7 @@ impl Scan<'_> {
                 // local this function owns, the local's release on that path
                 // is that count; anywhere else the error is retained.
                 if bmode == Mode::Borrow
-                    && !fresh(base, self.lends)
+                    && (!fresh(base, self.lends) || (self.opts.sharing && self.lent_rooted(base)))
                     && *kind == OptionOrResult::Result
                 {
                     match base.kind {
@@ -5193,6 +5201,21 @@ impl Scan<'_> {
             e,
             &mut |t| matches!(&t.kind, ExprKind::CallFunc { func, .. } if *self.lent.get(*func)),
         )
+    }
+
+    /// Whether `e` is a projection/unwrap chain rooted in a `lent` intrinsic
+    /// (`list.at`/`list.get` under `sharing`), which returns an unmarked
+    /// element borrowed from its list argument.
+    fn lent_rooted(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::CallFunc { func, .. } => *self.lent.get(*func),
+            ExprKind::Field { base, .. }
+            | ExprKind::TupleIndex { base, .. }
+            | ExprKind::CtxGet { base, .. }
+            | ExprKind::Index { base, .. }
+            | ExprKind::Try { base, .. } => self.lent_rooted(base),
+            _ => false,
+        }
     }
 
     /// A `match`, which is where ownership of a *payload* is decided.
@@ -7370,6 +7393,25 @@ fn collect_locals(e: &Expr, out: &mut Vec<LocalId>) {
     let mut bound: Vec<LocalId> = Vec::new();
     named(e, &mut all, &mut bound);
     out.extend(all.into_iter().filter(|l| !bound.contains(l)));
+}
+
+/// Whether every tail of `e` is a freshly constructed container literal whose
+/// own shell cannot already carry a `$shared` mark.
+fn unshared_alloc(e: &Expr) -> bool {
+    let mut any = false;
+    all_tails(e, &mut |t| {
+        any = true;
+        matches!(
+            t.kind,
+            ExprKind::StructLit { .. }
+                | ExprKind::StructUpdate { .. }
+                | ExprKind::EnumLit { .. }
+                | ExprKind::Tuple(_)
+                | ExprKind::Array { .. }
+                | ExprKind::CtxLit { .. }
+                | ExprKind::Closure { .. }
+        )
+    }) && any
 }
 
 /// Whether an expression produces a *new* reference rather than another name
