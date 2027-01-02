@@ -1284,16 +1284,13 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
     let return_type = lower_type(checked, info.ret);
     let mentions_struct_contract = match needs_verification {
         true => true,
-        false => {
-            let ret_has = type_mentions_struct_contract(&return_type, checked);
-            match ret_has {
-                true => true,
-                false => lowerer
-                    .locals
-                    .iter()
-                    .any(|l| type_mentions_struct_contract(&l.type_, checked)),
-            }
-        }
+        false => match body
+            .as_ref()
+            .is_some_and(|b| expr_constructs_contract_struct(b, checked))
+        {
+            true => true,
+            false => type_mentions_transition_struct(&return_type, checked),
+        },
     };
 
     let is_pure = {
@@ -1356,12 +1353,105 @@ fn lower_function(checked: &Checked, function_id: FnId) -> VerificationFunction 
     }
 }
 
-fn type_mentions_struct_contract(ty: &VerificationType, checked: &Checked) -> bool {
-    let mut visiting = HashSet::new();
-    type_mentions_struct_contract_inner(ty, checked, &mut visiting)
+fn expr_constructs_contract_struct(expr: &VerificationExpression, checked: &Checked) -> bool {
+    match &expr.kind {
+        VerificationExpressionKind::Struct {
+            constructor,
+            fields,
+            ..
+        } => match checked.struct_invariants.contains_key(constructor) {
+            true => true,
+            false => fields
+                .iter()
+                .any(|f| expr_constructs_contract_struct(f, checked)),
+        },
+        VerificationExpressionKind::Let { value, body, .. } => {
+            match expr_constructs_contract_struct(value, checked) {
+                true => true,
+                false => expr_constructs_contract_struct(body, checked),
+            }
+        }
+        VerificationExpressionKind::If {
+            condition,
+            then_branch,
+            else_branch,
+        } => match expr_constructs_contract_struct(condition, checked) {
+            true => true,
+            false => match expr_constructs_contract_struct(then_branch, checked) {
+                true => true,
+                false => expr_constructs_contract_struct(else_branch, checked),
+            },
+        },
+        VerificationExpressionKind::Match { scrutinee, arms } => {
+            match expr_constructs_contract_struct(scrutinee, checked) {
+                true => true,
+                false => arms.iter().any(|arm| {
+                    match arm
+                        .guard
+                        .as_ref()
+                        .is_some_and(|g| expr_constructs_contract_struct(g, checked))
+                    {
+                        true => true,
+                        false => expr_constructs_contract_struct(&arm.body, checked),
+                    }
+                }),
+            }
+        }
+        VerificationExpressionKind::Call { arguments, .. }
+        | VerificationExpressionKind::Primitive { arguments, .. }
+        | VerificationExpressionKind::Tuple(arguments)
+        | VerificationExpressionKind::Array {
+            elements: arguments,
+            ..
+        }
+        | VerificationExpressionKind::Enum {
+            fields: arguments, ..
+        } => arguments
+            .iter()
+            .any(|a| expr_constructs_contract_struct(a, checked)),
+        VerificationExpressionKind::Unary { operand, .. }
+        | VerificationExpressionKind::Field { base: operand, .. }
+        | VerificationExpressionKind::TupleIndex { base: operand, .. }
+        | VerificationExpressionKind::Try { base: operand, .. }
+        | VerificationExpressionKind::Old(operand)
+        | VerificationExpressionKind::Lambda { body: operand, .. } => {
+            expr_constructs_contract_struct(operand, checked)
+        }
+        VerificationExpressionKind::Index {
+            base: left,
+            index: right,
+            ..
+        }
+        | VerificationExpressionKind::And { left, right }
+        | VerificationExpressionKind::Or { left, right } => {
+            match expr_constructs_contract_struct(left, checked) {
+                true => true,
+                false => expr_constructs_contract_struct(right, checked),
+            }
+        }
+        VerificationExpressionKind::Forall {
+            condition, body, ..
+        } => match condition
+            .as_ref()
+            .is_some_and(|c| expr_constructs_contract_struct(c, checked))
+        {
+            true => true,
+            false => expr_constructs_contract_struct(body, checked),
+        },
+        VerificationExpressionKind::Literal(_)
+        | VerificationExpressionKind::Variable(_)
+        | VerificationExpressionKind::Constant(_)
+        | VerificationExpressionKind::FunctionReference { .. }
+        | VerificationExpressionKind::Unsupported { .. } => false,
+    }
 }
 
-fn type_mentions_struct_contract_inner(
+fn type_mentions_transition_struct(ty: &VerificationType, checked: &Checked) -> bool {
+    let mut visiting = HashSet::new();
+    type_mentions_transition_struct_inner(ty, checked, &mut visiting)
+}
+
+fn type_mentions_transition_struct_inner(
     ty: &VerificationType,
     checked: &Checked,
     visiting: &mut HashSet<TyConId>,
@@ -1370,12 +1460,16 @@ fn type_mentions_struct_contract_inner(
         VerificationType::Constructed {
             constructor,
             type_arguments,
-        } => match checked.struct_invariants.contains_key(constructor) {
+        } => match checked
+            .struct_invariants
+            .get(constructor)
+            .is_some_and(|s| !s.transitions.is_empty())
+        {
             true => true,
             false => {
                 match type_arguments
                     .iter()
-                    .any(|a| type_mentions_struct_contract_inner(a, checked, visiting))
+                    .any(|a| type_mentions_transition_struct_inner(a, checked, visiting))
                 {
                     true => return true,
                     false => {}
@@ -1386,12 +1480,14 @@ fn type_mentions_struct_contract_inner(
                         let found = match &checked.tables.tycon(*constructor).def {
                             TyDef::Struct { fields, .. } => fields.iter().any(|f| {
                                 let lowered = lower_type(checked, f.ty);
-                                type_mentions_struct_contract_inner(&lowered, checked, visiting)
+                                type_mentions_transition_struct_inner(&lowered, checked, visiting)
                             }),
                             TyDef::Enum { variants } => variants.iter().any(|v| {
                                 v.fields.iter().any(|f| {
                                     let lowered = lower_type(checked, f.ty);
-                                    type_mentions_struct_contract_inner(&lowered, checked, visiting)
+                                    type_mentions_transition_struct_inner(
+                                        &lowered, checked, visiting,
+                                    )
                                 })
                             }),
                             TyDef::Prim(_) => false,
@@ -1404,23 +1500,23 @@ fn type_mentions_struct_contract_inner(
         },
         VerificationType::Tuple(elements) => elements
             .iter()
-            .any(|e| type_mentions_struct_contract_inner(e, checked, visiting)),
+            .any(|e| type_mentions_transition_struct_inner(e, checked, visiting)),
         VerificationType::Array(elem) => {
-            type_mentions_struct_contract_inner(elem, checked, visiting)
+            type_mentions_transition_struct_inner(elem, checked, visiting)
         }
         VerificationType::Function {
             parameters,
             return_type,
         } => match parameters
             .iter()
-            .any(|p| type_mentions_struct_contract_inner(p, checked, visiting))
+            .any(|p| type_mentions_transition_struct_inner(p, checked, visiting))
         {
             true => true,
-            false => type_mentions_struct_contract_inner(return_type, checked, visiting),
+            false => type_mentions_transition_struct_inner(return_type, checked, visiting),
         },
         VerificationType::Context { type_arguments, .. } => type_arguments
             .iter()
-            .any(|a| type_mentions_struct_contract_inner(a, checked, visiting)),
+            .any(|a| type_mentions_transition_struct_inner(a, checked, visiting)),
         VerificationType::Primitive(_)
         | VerificationType::Parameter(_)
         | VerificationType::Unit

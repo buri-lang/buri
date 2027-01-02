@@ -1740,6 +1740,39 @@ fn loopForever(x: Int): Int ensures (return > 0) { loopForever(x) }
 "#,
     );
     assert!(!unmeas.buri(&["verify", "//lib/m"]).status.success());
+
+    // 8. Workstream 4 verification budget enforcement: exceeding BURI_VERIFY_MAX_STEPS
+    //    must terminate promptly, fail closed, and emit an explicit Unknown verdict with active span.
+    let budget = Scratch::new("ws4-budget-exceeded");
+    budget.write("lib/m/BUILD.buri", "library { sources: [] }\n");
+    budget.write(
+        "lib/m/lib.buri",
+        r#"export fn inc(x: Int): Int
+    requires (x >= 0 && x < 100)
+    ensures (return == x + 1)
+{
+    let a = x + 1;
+    let b = a - 1;
+    b + 1
+}
+"#,
+    );
+    let budget_out = Command::new(env!("CARGO_BIN_EXE_buri"))
+        .args(["verify", "--force", "--json", "//lib/m"])
+        .current_dir(&budget.root)
+        .env("BURI_VERIFY_MAX_STEPS", "3")
+        .output()
+        .expect("spawn buri with budget");
+    assert!(
+        !budget_out.status.success(),
+        "exceeding verification step budget must fail closed"
+    );
+    let budget_json = String::from_utf8_lossy(&budget_out.stdout);
+    assert!(
+        budget_json.contains("verification budget exceeded while verifying `inc`")
+            && budget_json.contains("\"status\":\"unknown\""),
+        "expected explicit Unknown budget-exceeded verdict in JSON, got:\n{budget_json}"
+    );
 }
 
 #[test]

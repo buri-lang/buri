@@ -485,6 +485,10 @@ struct FunctionVerifier<'a> {
     obligations: Vec<ObligationRecord>,
     had_failure: bool,
     lambda_dirty_early_exit: bool,
+    eval_steps: u64,
+    max_eval_steps: u64,
+    deadline: Option<std::time::Instant>,
+    budget_exceeded: Option<Span>,
 }
 
 impl<'a> FunctionVerifier<'a> {
@@ -499,6 +503,14 @@ impl<'a> FunctionVerifier<'a> {
         option_con: Option<TyConId>,
         result_con: Option<TyConId>,
     ) -> FunctionVerifier<'a> {
+        let max_eval_steps = std::env::var("BURI_VERIFY_MAX_STEPS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .unwrap_or(50_000);
+        let deadline = std::env::var("BURI_VERIFY_TIMEOUT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(|ms| std::time::Instant::now() + std::time::Duration::from_millis(ms));
         FunctionVerifier {
             program,
             cycles,
@@ -513,6 +525,27 @@ impl<'a> FunctionVerifier<'a> {
             obligations: Vec::new(),
             had_failure: false,
             lambda_dirty_early_exit: false,
+            eval_steps: 0,
+            max_eval_steps,
+            deadline,
+            budget_exceeded: None,
+        }
+    }
+
+    fn check_budget(&mut self, span: Span) -> bool {
+        self.eval_steps = self.eval_steps.saturating_add(1);
+        let over = self.budget_exceeded.is_some()
+            | (self.eval_steps > self.max_eval_steps)
+            | self
+                .deadline
+                .is_some_and(|d| std::time::Instant::now() >= d);
+        match (over, self.budget_exceeded.is_none()) {
+            (true, true) => {
+                self.budget_exceeded = Some(span);
+                true
+            }
+            (true, false) => true,
+            (false, _) => false,
         }
     }
 
@@ -700,17 +733,27 @@ impl<'a> FunctionVerifier<'a> {
             saw_unsupported: false,
         };
 
+        crate::domain::note_verified_function();
         let results =
             self.eval_expression(body, initial_state, &entry_env, Some(func), diagnostics);
         let limit_label = format!(
             "path limit ({MAX_PATHS}) exceeded while verifying `{}`; simplify branching",
             func.name
         );
-        match results.truncated {
-            true => {
-                self.record_fail(diagnostics, func.span, &limit_label, None, None);
+        match self.budget_exceeded {
+            Some(active_span) => {
+                let budget_label = format!(
+                    "verification budget exceeded while verifying `{}` (steps: {})",
+                    func.name, self.eval_steps
+                );
+                self.record_fail(diagnostics, active_span, &budget_label, None, None);
             }
-            false => {}
+            None => match results.truncated {
+                true => {
+                    self.record_fail(diagnostics, func.span, &limit_label, None, None);
+                }
+                false => {}
+            },
         }
 
         // Verify `ensures` and struct `transition` clauses on every normal return path.
@@ -1127,12 +1170,22 @@ impl<'a> FunctionVerifier<'a> {
             "path limit ({MAX_PATHS}) exceeded while verifying constant `{}`",
             constant.name
         );
-        match results.truncated {
-            true => {
-                self.record_fail(diagnostics, constant.span, &limit_label, None, None);
-                self.propagate_path_truncation(&limit_label, constant.span);
+        match self.budget_exceeded {
+            Some(active_span) => {
+                let budget_label = format!(
+                    "verification budget exceeded while verifying constant `{}` (steps: {})",
+                    constant.name, self.eval_steps
+                );
+                self.record_fail(diagnostics, active_span, &budget_label, None, None);
+                self.propagate_path_truncation(&budget_label, active_span);
             }
-            false => {}
+            None => match results.truncated {
+                true => {
+                    self.record_fail(diagnostics, constant.span, &limit_label, None, None);
+                    self.propagate_path_truncation(&limit_label, constant.span);
+                }
+                false => {}
+            },
         }
     }
 
@@ -1235,6 +1288,15 @@ impl<'a> FunctionVerifier<'a> {
         current_fn: Option<&VerificationFunction>,
         diagnostics: &mut Diagnostics,
     ) -> BoundedPaths {
+        match self.check_budget(expr.span) {
+            true => {
+                return BoundedPaths {
+                    paths: Vec::new(),
+                    truncated: true,
+                };
+            }
+            false => {}
+        }
         match state.solver.is_contradictory() {
             true => return BoundedPaths::empty(),
             false => {}
@@ -2782,7 +2844,6 @@ impl<'a> FunctionVerifier<'a> {
                         diagnostics,
                     );
                 }
-                // Check termination measure decrease on self-recursive calls.
                 let mut self_measure_checked = false;
                 if Some(*function) == self.current_function {
                     if let Some(rec) = current_fn.and_then(|cfn| cfn.recurses.as_ref()) {
@@ -6419,6 +6480,153 @@ export fn dispatchReadFlipped(node: RaftNode): Bool
         assert!(
             bad_flipped_lease.has_errors(),
             "flipping the Raft caller's lease flag to `false` must break the connected proof"
+        );
+    }
+
+    #[test]
+    fn solver_scaling_laws_and_struct_invariant_scope_stay_bounded() {
+        fn build_chain_source(n: usize) -> String {
+            let mut src = String::from(
+                "export fn step(x: Int): Int\n    requires (x >= 0 && x < 100000)\n    ensures (return == x + 1)\n{\n    x + 1\n}\n\nexport fn chain(x0: Int): Int\n    requires (x0 >= 0 && x0 < 1000)\n    ensures (return >= 0)\n{\n    let arr = [",
+            );
+            for i in 0..n {
+                if i > 0 {
+                    src.push_str(", ");
+                }
+                src.push_str(&format!("{i}"));
+            }
+            src.push_str("];\n    let _ = arr.length();\n");
+            for i in 0..n {
+                let prev = if i == 0 {
+                    "x0".to_string()
+                } else {
+                    format!("x{i}")
+                };
+                src.push_str(&format!("    let x{} = step({prev});\n", i + 1));
+            }
+            src.push_str(&format!("    x{n}\n}}\n"));
+            src
+        }
+
+        let src_small = build_chain_source(15);
+        let src_large = build_chain_source(30);
+
+        crate::domain::reset_solver_metrics();
+        let (d_small, _) = verify_source(&src_small);
+        let m_small = crate::domain::solver_metrics();
+        assert!(
+            !d_small.has_errors(),
+            "15-step pure call + array chain must verify cleanly: {:?}",
+            d_small.items
+        );
+
+        crate::domain::reset_solver_metrics();
+        let (d_large, _) = verify_source(&src_large);
+        let m_large = crate::domain::solver_metrics();
+        assert!(
+            !d_large.has_errors(),
+            "30-step pure call + array chain must verify cleanly: {:?}",
+            d_large.items
+        );
+
+        // Scaling law: doubling N (15 -> 30) must stay near-linear (ratio <= 3.0, never O(N^2)/O(N^3)).
+        let bfs_ratio = (m_large.eq_bfs_calls.max(1) as f64) / (m_small.eq_bfs_calls.max(1) as f64);
+        let scan_ratio = (m_large.contradiction_scans.max(1) as f64)
+            / (m_small.contradiction_scans.max(1) as f64);
+        assert!(
+            bfs_ratio <= 3.0,
+            "eq_bfs_calls grew superlinearly on 2x chain: small={}, large={}, ratio={bfs_ratio:.2}",
+            m_small.eq_bfs_calls,
+            m_large.eq_bfs_calls
+        );
+        assert!(
+            scan_ratio <= 3.0,
+            "contradiction_scans grew superlinearly on 2x chain: small={}, large={}, ratio={scan_ratio:.2}",
+            m_small.contradiction_scans,
+            m_large.contradiction_scans
+        );
+
+        // Regression test: distinct constant equality (e.g. `1 == 2`) must still be detected as
+        // contradictory even when `nes` and strict edges are empty, and `is_contradictory()`
+        // cache must remain monotonic across subsequent `assume(Eq(..))` calls.
+        {
+            let mut st = crate::domain::State::new();
+            st.assume(crate::cert::Fact::Eq(
+                crate::cert::Term::Const(1),
+                crate::cert::Term::Const(2),
+            ));
+            assert!(
+                st.is_contradictory(),
+                "1 == 2 must be detected as contradictory"
+            );
+            st.assume(crate::cert::Fact::Eq(
+                crate::cert::Term::Var(1),
+                crate::cert::Term::Var(2),
+            ));
+            assert!(
+                st.is_contradictory(),
+                "contradiction cache must remain monotonic after additional assumptions"
+            );
+        }
+
+        // Struct-invariant scope test: adding an invariant on `Session` inside `Outer` must NOT
+        // sweep contract-free pass-through functions into symbolic execution, while STILL checking
+        // every function that actually constructs `Session`.
+        let scope_src = r#"export struct Session {
+    export replayFloor: Int,
+    export pushSequence: Int,
+    invariant (self.replayFloor <= self.pushSequence),
+}
+
+export struct Outer {
+    export session: Session,
+    export tag: Int,
+}
+
+export fn pass1(o: Outer): Outer { o }
+export fn pass2(o: Outer): Outer { pass1(o) }
+export fn pass3(o: Outer): Outer { pass2(o) }
+export fn pass4(o: Outer): Outer { pass3(o) }
+export fn pass5(o: Outer): Outer { pass4(o) }
+
+export fn makeValid(): Outer {
+    Outer { session: Session { replayFloor: 1, pushSequence: 5 }, tag: 0 }
+}
+"#;
+        crate::domain::reset_solver_metrics();
+        let (d_scope, _) = verify_source(scope_src);
+        let m_scope = crate::domain::solver_metrics();
+        assert!(
+            !d_scope.has_errors(),
+            "valid Session constructor inside Outer must pass: {:?}",
+            d_scope.items
+        );
+        assert_eq!(
+            m_scope.verified_functions, 1,
+            "only makeValid (which constructs Session) should be verified, not the 5 pass-through helpers (got {})",
+            m_scope.verified_functions
+        );
+
+        // Negative control: constructing an invalid Session inside a contract-free wrapper MUST still fail closed.
+        let bad_scope_src = r#"export struct Session {
+    export replayFloor: Int,
+    export pushSequence: Int,
+    invariant (self.replayFloor <= self.pushSequence),
+}
+
+export struct Outer {
+    export session: Session,
+    export tag: Int,
+}
+
+export fn makeInvalid(): Outer {
+    Outer { session: Session { replayFloor: 10, pushSequence: 5 }, tag: 0 }
+}
+"#;
+        let (d_bad, _) = verify_source(bad_scope_src);
+        assert!(
+            d_bad.has_errors(),
+            "invalid Session construction inside contract-free wrapper must fail closed"
         );
     }
 }
