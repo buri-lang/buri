@@ -244,11 +244,33 @@ pub struct VerificationReport {
     pub skipped_items: usize,
 }
 
+fn record_summary_status(
+    summary: &mut StratifiedSummary,
+    engine: &str,
+    kind: &str,
+    status: ObligationStatus,
+) {
+    match status {
+        ObligationStatus::Proved => match (engine, kind) {
+            ("bounded", _) => summary.bounded = summary.bounded.saturating_add(1),
+            ("lean", _) | (_, "decreases") => {
+                summary.inductively_proved = summary.inductively_proved.saturating_add(1);
+            }
+            _ => summary.proved = summary.proved.saturating_add(1),
+        },
+        ObligationStatus::Refuted => summary.refuted = summary.refuted.saturating_add(1),
+        ObligationStatus::Unknown => summary.unknown = summary.unknown.saturating_add(1),
+        ObligationStatus::Unsupported => {
+            summary.unsupported = summary.unsupported.saturating_add(1);
+        }
+    }
+}
+
 impl VerificationReport {
     /// Compute stratified top-level evidence counts across merged obligations
     /// (so a refuted/unknown obligation with multiple paths never inflates `proved`).
     pub fn stratified_summary(&self) -> StratifiedSummary {
-        type ObligationKey<'a> = (FileId, &'a str, &'static str, &'a str, u32, u32);
+        type ObligationKey<'a> = (FileId, &'a str, &'static str, &'a str, u32);
         let mut grouped: BTreeMap<ObligationKey<'_>, (&'static str, ObligationStatus)> =
             BTreeMap::new();
         for o in &self.obligations {
@@ -258,7 +280,6 @@ impl VerificationReport {
                 o.kind,
                 o.label.as_str(),
                 o.span.start,
-                o.span.end,
             );
             grouped
                 .entry(key)
@@ -269,19 +290,8 @@ impl VerificationReport {
             skipped: self.skipped_items,
             ..StratifiedSummary::default()
         };
-        for ((_, _, kind, _, _, _), (engine, status)) in grouped {
-            match status {
-                ObligationStatus::Proved => match (engine, kind) {
-                    ("bounded", _) => s.bounded = s.bounded.saturating_add(1),
-                    ("lean", _) | (_, "decreases") => {
-                        s.inductively_proved = s.inductively_proved.saturating_add(1);
-                    }
-                    _ => s.proved = s.proved.saturating_add(1),
-                },
-                ObligationStatus::Refuted => s.refuted = s.refuted.saturating_add(1),
-                ObligationStatus::Unknown => s.unknown = s.unknown.saturating_add(1),
-                ObligationStatus::Unsupported => s.unsupported = s.unsupported.saturating_add(1),
-            }
+        for ((_, _, kind, _, _), (engine, status)) in grouped {
+            record_summary_status(&mut s, engine, kind, status);
         }
         s
     }
@@ -429,6 +439,10 @@ impl VerificationReport {
         }
 
         let mut out = String::from("{\"obligations\":[");
+        let mut summary = StratifiedSummary {
+            skipped: self.skipped_items,
+            ..StratifiedSummary::default()
+        };
         for (i, ((id, file, line, col), records)) in grouped.iter().enumerate() {
             match i > 0 {
                 true => out.push(','),
@@ -438,6 +452,7 @@ impl VerificationReport {
             let aggregate_status = records
                 .iter()
                 .fold(ObligationStatus::Proved, |acc, r| acc.merge(r.status));
+            record_summary_status(&mut summary, first.engine, first.kind, aggregate_status);
             let first_ce = records.iter().find_map(|r| r.counterexample.as_deref());
             let assumptions: BTreeSet<&str> = records
                 .iter()
@@ -523,7 +538,6 @@ impl VerificationReport {
             .iter()
             .flat_map(|o| o.assumptions.iter().map(String::as_str))
             .collect();
-        let summary = self.stratified_summary();
         let _ = write!(
             out,
             "],\"summary\":{{\"proved\":{},\"inductively_proved\":{},\"bounded\":{},\"refuted\":{},\"unknown\":{},\"unsupported\":{},\"skipped\":{}}},\"assumptions\":[",
@@ -1059,6 +1073,67 @@ mod tests {
                 && json.contains("\"minimized_trace\":[\"init\",\"crash\"]")
                 && json.contains("\"projected_states\":42,\"full_states\":120"),
             "expected bounded telemetry fields in JSON:\n{json}"
+        );
+
+        // Regression test: summary counts in `to_json` must match the serialized
+        // `"obligations"` list 1-for-1 even when records share `(file, line, col)`
+        // with different `span.end` (e.g. `a + b` vs `(a + b) + c`) or different
+        // `FileId`s resolving to the same file path.
+        let merged_report = VerificationReport {
+            obligations: vec![
+                ObligationRecord {
+                    item: "add3".to_string(),
+                    kind: "contract",
+                    label: "arithmetic overflow check".to_string(),
+                    engine: "builtin",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::Executable,
+                    span: Span::new(FileId(0), 10, 15),
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "add3".to_string(),
+                    kind: "contract",
+                    label: "arithmetic overflow check".to_string(),
+                    engine: "builtin",
+                    status: ObligationStatus::Refuted,
+                    executability: Executability::Executable,
+                    span: Span::new(FileId(0), 10, 19),
+                    counterexample: Some("a = 1".to_string()),
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "dup".to_string(),
+                    kind: "contract",
+                    label: "ensures[0]".to_string(),
+                    engine: "builtin",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::Executable,
+                    span: Span::new(FileId(0), 30, 40),
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+                ObligationRecord {
+                    item: "dup".to_string(),
+                    kind: "contract",
+                    label: "ensures[0]".to_string(),
+                    engine: "builtin",
+                    status: ObligationStatus::Proved,
+                    executability: Executability::Executable,
+                    span: Span::new(FileId(1), 30, 40),
+                    counterexample: None,
+                    assumptions: Vec::new(),
+                },
+            ],
+            lean_audit: None,
+            bounded_telemetry: None,
+            skipped_items: 0,
+        };
+        let merged_json = merged_report.to_json(|s| ("a.buri".to_string(), 1, s.start as usize));
+        assert!(
+            merged_json.contains("\"summary\":{\"proved\":1,\"inductively_proved\":0,\"bounded\":0,\"refuted\":1,\"unknown\":0,\"unsupported\":0,\"skipped\":0}"),
+            "summary counts must match merged JSON obligations list (1 proved + 1 refuted, not 2 proved + 1 refuted):\n{merged_json}"
         );
     }
 }
