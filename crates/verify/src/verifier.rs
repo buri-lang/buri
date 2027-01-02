@@ -2033,20 +2033,19 @@ impl<'a> FunctionVerifier<'a> {
                 out
             }
             VerificationExpressionKind::Call { callee, arguments } => {
-                if let VerificationCallee::Known {
-                    operation: KnownOperation::List(list_op),
-                    ..
-                } = callee
-                {
-                    if matches!(
-                        list_op,
-                        ListOperation::Fold
-                            | ListOperation::FoldCtx
-                            | ListOperation::Map
-                            | ListOperation::MapCtx
-                            | ListOperation::Filter
-                            | ListOperation::FilterCtx
-                    ) {
+                match callee {
+                    VerificationCallee::Known {
+                        operation:
+                            KnownOperation::List(
+                                list_op @ (ListOperation::Fold
+                                | ListOperation::FoldCtx
+                                | ListOperation::Map
+                                | ListOperation::MapCtx
+                                | ListOperation::Filter
+                                | ListOperation::FilterCtx),
+                            ),
+                        ..
+                    } => {
                         return self.eval_higher_order_list_call(
                             *list_op,
                             arguments,
@@ -2057,6 +2056,11 @@ impl<'a> FunctionVerifier<'a> {
                             diagnostics,
                         );
                     }
+                    VerificationCallee::Known { .. }
+                    | VerificationCallee::Direct { .. }
+                    | VerificationCallee::Trait { .. }
+                    | VerificationCallee::RefinementProject
+                    | VerificationCallee::Opaque { .. } => {}
                 }
                 let mut current_paths = vec![(state, Vec::with_capacity(arguments.len()))];
                 let mut truncated = false;
@@ -2457,8 +2461,9 @@ impl<'a> FunctionVerifier<'a> {
             vec![(state, vec![None; arguments.len()])];
         let mut truncated = false;
         for (idx, arg) in arguments.iter().enumerate() {
-            if idx == callback_idx {
-                continue;
+            match idx == callback_idx {
+                true => continue,
+                false => {}
             }
             let mut next_paths = Vec::new();
             for (ps, vals) in current_paths {
@@ -2483,12 +2488,15 @@ impl<'a> FunctionVerifier<'a> {
         let mut out = BoundedPaths::empty();
         out.truncated = truncated;
         for (mut ps, arg_terms) in current_paths {
-            let Some(xs_term) = arg_terms.first().and_then(|t| t.clone()) else {
-                ps.over_approximated = true;
-                let res = self.fresh_term("list_ho");
-                self.assume_path_type_invariants(&mut ps, &res, result_type);
-                out.push(ps, res);
-                continue;
+            let xs_term = match arg_terms.first().and_then(|t| t.clone()) {
+                Some(t) => t,
+                None => {
+                    ps.over_approximated = true;
+                    let res = self.fresh_term("list_ho");
+                    self.assume_path_type_invariants(&mut ps, &res, result_type);
+                    out.push(ps, res);
+                    continue;
+                }
             };
             let ctx_term = match is_ctx {
                 true => arg_terms.get(1).and_then(|t| t.clone()),
@@ -2500,17 +2508,18 @@ impl<'a> FunctionVerifier<'a> {
             ps.solver.assume(Fact::Le(Term::Const(0), len.clone()));
 
             // 1. Empty list (`xs.length() == 0`): callback is unreachable.
-            if ps
-                .solver
-                .prove(&Fact::Eq(len.clone(), Term::Const(0)))
-                .is_some()
-            {
-                if is_fold {
-                    if let Some(init) = init_term {
-                        out.push(ps, init);
-                        continue;
-                    }
-                } else {
+            match (
+                ps.solver
+                    .prove(&Fact::Eq(len.clone(), Term::Const(0)))
+                    .is_some(),
+                is_fold,
+                init_term.clone(),
+            ) {
+                (true, true, Some(init)) => {
+                    out.push(ps, init);
+                    continue;
+                }
+                (true, false, _) => {
                     let res = self.fresh_term("list_empty_ho");
                     let res_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
                     ps.solver.assume(Fact::Eq(res_len, Term::Const(0)));
@@ -2518,6 +2527,7 @@ impl<'a> FunctionVerifier<'a> {
                     out.push(ps, res);
                     continue;
                 }
+                _ => {}
             }
 
             // 2. Non-empty / unconstrained list: check callback under `len > 0`.
@@ -2530,17 +2540,19 @@ impl<'a> FunctionVerifier<'a> {
                 .solver
                 .assume(Fact::Lt(Term::Const(0), len.clone()));
             let mut singleton_fold_result: Option<(PathState, Term)> = None;
-            if !non_empty_ps.solver.is_contradictory() {
-                if let Some(cb_expr) = arguments.get(callback_idx) {
-                    match &cb_expr.kind {
-                        VerificationExpressionKind::Lambda {
-                            parameters, body, ..
-                        } => {
-                            let mut cb_ps = non_empty_ps;
-                            let raw_elem =
-                                Term::App(SYMBOL_AT, vec![xs_term.clone(), Term::Const(0)]);
-                            let elem_term = cb_ps.solver.equal_var(&raw_elem).unwrap_or(raw_elem);
-                            if is_singleton {
+            match (
+                non_empty_ps.solver.is_contradictory(),
+                arguments.get(callback_idx),
+            ) {
+                (false, Some(cb_expr)) => match &cb_expr.kind {
+                    VerificationExpressionKind::Lambda {
+                        parameters, body, ..
+                    } => {
+                        let mut cb_ps = non_empty_ps;
+                        let raw_elem = Term::App(SYMBOL_AT, vec![xs_term.clone(), Term::Const(0)]);
+                        let elem_term = cb_ps.solver.equal_var(&raw_elem).unwrap_or(raw_elem);
+                        match is_singleton {
+                            true => {
                                 let bound_terms: Vec<Option<Term>> = match (is_fold, is_ctx) {
                                     (true, false) => vec![init_term.clone(), Some(elem_term)],
                                     (true, true) => {
@@ -2557,53 +2569,64 @@ impl<'a> FunctionVerifier<'a> {
                                             self.fresh_term("lambda_param")
                                         }
                                     };
-                                    if let Some(local) = current_fn
+                                    match current_fn
                                         .and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar))
                                     {
-                                        self.assume_path_type_invariants(
-                                            &mut cb_ps,
-                                            &pt,
-                                            &local.type_,
-                                        );
+                                        Some(local) => {
+                                            self.assume_path_type_invariants(
+                                                &mut cb_ps,
+                                                &pt,
+                                                &local.type_,
+                                            );
+                                        }
+                                        None => {}
                                     }
                                     cb_ps.environment = cb_ps.environment.with(pvar, pt);
                                 }
-                            } else {
+                            }
+                            false => {
                                 cb_ps.over_approximated = true;
                                 for &pvar in parameters {
                                     let pt = self.fresh_term("lambda_param");
-                                    if let Some(local) = current_fn
+                                    match current_fn
                                         .and_then(|cfn| cfn.locals.iter().find(|l| l.id == pvar))
                                     {
-                                        self.assume_path_type_invariants(
-                                            &mut cb_ps,
-                                            &pt,
-                                            &local.type_,
-                                        );
+                                        Some(local) => {
+                                            self.assume_path_type_invariants(
+                                                &mut cb_ps,
+                                                &pt,
+                                                &local.type_,
+                                            );
+                                        }
+                                        None => {}
                                     }
                                     cb_ps.environment = cb_ps.environment.with(pvar, pt);
                                 }
                             }
-                            let prev_lambda_dirty = self.lambda_dirty_early_exit;
-                            self.lambda_dirty_early_exit = false;
-                            let cb_res =
-                                self.eval_expression(body, cb_ps, entry_env, None, diagnostics);
-                            let early_dirty = self.lambda_dirty_early_exit;
-                            self.lambda_dirty_early_exit = prev_lambda_dirty;
-                            out.truncated |= cb_res.truncated;
-                            let cb_dirty = early_dirty
-                                || cb_res
-                                    .paths
-                                    .iter()
-                                    .any(|(lps, _)| lps.durability.is_dirty());
-                            if cb_dirty {
-                                ps.durability.mark_unknown_dirty();
-                            }
-                            if is_singleton
-                                && is_fold
-                                && !cb_res.truncated
-                                && cb_res.paths.len() == 1
-                            {
+                        }
+                        let prev_lambda_dirty = self.lambda_dirty_early_exit;
+                        self.lambda_dirty_early_exit = false;
+                        let cb_res =
+                            self.eval_expression(body, cb_ps, entry_env, None, diagnostics);
+                        let early_dirty = self.lambda_dirty_early_exit;
+                        self.lambda_dirty_early_exit = prev_lambda_dirty;
+                        out.truncated |= cb_res.truncated;
+                        let cb_dirty = early_dirty
+                            | cb_res
+                                .paths
+                                .iter()
+                                .any(|(lps, _)| lps.durability.is_dirty());
+                        match cb_dirty {
+                            true => ps.durability.mark_unknown_dirty(),
+                            false => {}
+                        }
+                        match (
+                            is_singleton,
+                            is_fold,
+                            cb_res.truncated,
+                            cb_res.paths.len() == 1,
+                        ) {
+                            (true, true, false, true) => {
                                 let (cb_end, cb_val) = cb_res.paths.into_iter().next().unwrap();
                                 let mut exact_ps = ps.clone();
                                 exact_ps.solver = cb_end.solver;
@@ -2615,66 +2638,76 @@ impl<'a> FunctionVerifier<'a> {
                                 exact_ps.incomplete_assumptions |= cb_end.incomplete_assumptions;
                                 singleton_fold_result = Some((exact_ps, cb_val));
                             }
-                        }
-                        VerificationExpressionKind::Literal(_)
-                        | VerificationExpressionKind::Variable(_)
-                        | VerificationExpressionKind::Constant(_)
-                        | VerificationExpressionKind::Let { .. }
-                        | VerificationExpressionKind::If { .. }
-                        | VerificationExpressionKind::Match { .. }
-                        | VerificationExpressionKind::And { .. }
-                        | VerificationExpressionKind::Or { .. }
-                        | VerificationExpressionKind::Try { .. }
-                        | VerificationExpressionKind::Unary { .. }
-                        | VerificationExpressionKind::Primitive { .. }
-                        | VerificationExpressionKind::Struct { .. }
-                        | VerificationExpressionKind::Field { .. }
-                        | VerificationExpressionKind::Enum { .. }
-                        | VerificationExpressionKind::Tuple(_)
-                        | VerificationExpressionKind::TupleIndex { .. }
-                        | VerificationExpressionKind::Array { .. }
-                        | VerificationExpressionKind::Index { .. }
-                        | VerificationExpressionKind::Call { .. }
-                        | VerificationExpressionKind::FunctionReference { .. }
-                        | VerificationExpressionKind::Forall { .. }
-                        | VerificationExpressionKind::Old(_)
-                        | VerificationExpressionKind::Unsupported { .. } => {
-                            let cb_res = self.eval_expression(
-                                cb_expr,
-                                non_empty_ps,
-                                entry_env,
-                                current_fn,
-                                diagnostics,
-                            );
-                            out.truncated |= cb_res.truncated;
-                            if cb_res
-                                .paths
-                                .iter()
-                                .any(|(lps, _)| lps.durability.is_dirty())
-                            {
-                                ps.durability.mark_unknown_dirty();
-                            }
+                            _ => {}
                         }
                     }
-                }
+                    VerificationExpressionKind::Literal(_)
+                    | VerificationExpressionKind::Variable(_)
+                    | VerificationExpressionKind::Constant(_)
+                    | VerificationExpressionKind::Let { .. }
+                    | VerificationExpressionKind::If { .. }
+                    | VerificationExpressionKind::Match { .. }
+                    | VerificationExpressionKind::And { .. }
+                    | VerificationExpressionKind::Or { .. }
+                    | VerificationExpressionKind::Try { .. }
+                    | VerificationExpressionKind::Unary { .. }
+                    | VerificationExpressionKind::Primitive { .. }
+                    | VerificationExpressionKind::Struct { .. }
+                    | VerificationExpressionKind::Field { .. }
+                    | VerificationExpressionKind::Enum { .. }
+                    | VerificationExpressionKind::Tuple(_)
+                    | VerificationExpressionKind::TupleIndex { .. }
+                    | VerificationExpressionKind::Array { .. }
+                    | VerificationExpressionKind::Index { .. }
+                    | VerificationExpressionKind::Call { .. }
+                    | VerificationExpressionKind::FunctionReference { .. }
+                    | VerificationExpressionKind::Forall { .. }
+                    | VerificationExpressionKind::Old(_)
+                    | VerificationExpressionKind::Unsupported { .. } => {
+                        let cb_res = self.eval_expression(
+                            cb_expr,
+                            non_empty_ps,
+                            entry_env,
+                            current_fn,
+                            diagnostics,
+                        );
+                        out.truncated |= cb_res.truncated;
+                        match cb_res
+                            .paths
+                            .iter()
+                            .any(|(lps, _)| lps.durability.is_dirty())
+                        {
+                            true => ps.durability.mark_unknown_dirty(),
+                            false => {}
+                        }
+                    }
+                },
+                _ => {}
             }
 
-            if let Some((exact_ps, exact_val)) = singleton_fold_result {
-                out.push(exact_ps, exact_val);
-                continue;
+            match singleton_fold_result {
+                Some((exact_ps, exact_val)) => {
+                    out.push(exact_ps, exact_val);
+                    continue;
+                }
+                None => {}
             }
 
             ps.over_approximated = true;
             let res = self.fresh_term("list_ho");
             self.assume_path_type_invariants(&mut ps, &res, result_type);
-            if !is_fold {
-                let res_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
-                ps.solver.assume(Fact::Le(Term::Const(0), res_len.clone()));
-                if is_map {
+            match (is_fold, is_map) {
+                (false, true) => {
+                    let res_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
+                    ps.solver.assume(Fact::Le(Term::Const(0), res_len.clone()));
                     ps.solver.assume(Fact::Eq(res_len, len));
-                } else {
+                }
+                (false, false) => {
+                    let res_len = Term::App(SYMBOL_LEN, vec![res.clone()]);
+                    ps.solver.assume(Fact::Le(Term::Const(0), res_len.clone()));
                     ps.solver.assume(Fact::Le(res_len, len));
                 }
+                (true, _) => {}
             }
             out.push(ps, res);
         }
@@ -3544,7 +3577,7 @@ impl<'a> FunctionVerifier<'a> {
                     clause.name.as_deref(),
                     counterexample,
                     clause_unsupported,
-                    over_approximated || incomplete_assumptions,
+                    over_approximated | incomplete_assumptions,
                 );
             }
         }
@@ -3950,7 +3983,7 @@ impl<'a> FunctionVerifier<'a> {
                     None,
                     counterexample,
                     ps.saw_unsupported,
-                    ps.over_approximated || ps.incomplete_assumptions,
+                    ps.over_approximated | ps.incomplete_assumptions,
                 );
             }
         }
