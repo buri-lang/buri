@@ -468,6 +468,19 @@ fn fn_symbol(fn_id: FnId) -> u32 {
     SYMBOL_FN_BASE.saturating_add(fn_id.index() as u32)
 }
 
+fn assume_bool(solver: &mut State, term: Term, truth: bool) {
+    match truth {
+        true => {
+            solver.assume(Fact::BoolTrue(term.clone()));
+            solver.assume(Fact::Eq(term, Term::Const(1)));
+        }
+        false => {
+            solver.assume(Fact::BoolFalse(term.clone()));
+            solver.assume(Fact::Eq(term, Term::Const(0)));
+        }
+    }
+}
+
 fn const_var(const_id: ConstId) -> Term {
     Term::Var(VAR_CONST_BASE.saturating_add(const_id.index() as u32))
 }
@@ -1365,12 +1378,13 @@ impl<'a> FunctionVerifier<'a> {
                 for (ps, cond_term) in cond_paths.paths {
                     // True branch
                     let mut then_ps = ps.clone();
-                    then_ps.solver.assume(Fact::BoolTrue(cond_term.clone()));
+                    assume_bool(&mut then_ps.solver, cond_term.clone(), true);
                     let scope = EvaluationScope::new(&then_ps.environment, Some(entry_env));
                     match self.assume_predicate(&mut then_ps.solver, condition, true, scope) {
                         true => {}
                         false => then_ps.incomplete_assumptions = true,
                     }
+                    self.propagate_disjunctions(&mut then_ps);
                     if !then_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             then_branch,
@@ -1382,12 +1396,13 @@ impl<'a> FunctionVerifier<'a> {
                     }
                     // False branch
                     let mut else_ps = ps;
-                    else_ps.solver.assume(Fact::BoolFalse(cond_term));
+                    assume_bool(&mut else_ps.solver, cond_term, false);
                     let scope = EvaluationScope::new(&else_ps.environment, Some(entry_env));
                     match self.assume_predicate(&mut else_ps.solver, condition, false, scope) {
                         true => {}
                         false => else_ps.incomplete_assumptions = true,
                     }
+                    self.propagate_disjunctions(&mut else_ps);
                     if !else_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             else_branch,
@@ -1408,25 +1423,27 @@ impl<'a> FunctionVerifier<'a> {
                 for (ps, left_term) in left_paths.paths {
                     // Short-circuit false
                     let mut false_ps = ps.clone();
-                    false_ps.solver.assume(Fact::BoolFalse(left_term.clone()));
+                    assume_bool(&mut false_ps.solver, left_term.clone(), false);
                     let scope = EvaluationScope::new(&false_ps.environment, Some(entry_env));
                     match self.assume_predicate(&mut false_ps.solver, left, false, scope) {
                         true => {}
                         false => false_ps.incomplete_assumptions = true,
                     }
+                    self.propagate_disjunctions(&mut false_ps);
                     if !false_ps.solver.is_contradictory() {
                         let f = self.fresh_term("and_false");
-                        false_ps.solver.assume(Fact::BoolFalse(f.clone()));
+                        assume_bool(&mut false_ps.solver, f.clone(), false);
                         out.push(false_ps, f);
                     }
                     // Evaluate right when left is true
                     let mut true_ps = ps;
-                    true_ps.solver.assume(Fact::BoolTrue(left_term));
+                    assume_bool(&mut true_ps.solver, left_term, true);
                     let scope = EvaluationScope::new(&true_ps.environment, Some(entry_env));
                     match self.assume_predicate(&mut true_ps.solver, left, true, scope) {
                         true => {}
                         false => true_ps.incomplete_assumptions = true,
                     }
+                    self.propagate_disjunctions(&mut true_ps);
                     if !true_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             right,
@@ -1447,25 +1464,27 @@ impl<'a> FunctionVerifier<'a> {
                 for (ps, left_term) in left_paths.paths {
                     // Short-circuit true
                     let mut true_ps = ps.clone();
-                    true_ps.solver.assume(Fact::BoolTrue(left_term.clone()));
+                    assume_bool(&mut true_ps.solver, left_term.clone(), true);
                     let scope = EvaluationScope::new(&true_ps.environment, Some(entry_env));
                     match self.assume_predicate(&mut true_ps.solver, left, true, scope) {
                         true => {}
                         false => true_ps.incomplete_assumptions = true,
                     }
+                    self.propagate_disjunctions(&mut true_ps);
                     if !true_ps.solver.is_contradictory() {
                         let t = self.fresh_term("or_true");
-                        true_ps.solver.assume(Fact::BoolTrue(t.clone()));
+                        assume_bool(&mut true_ps.solver, t.clone(), true);
                         out.push(true_ps, t);
                     }
                     // Evaluate right when left is false
                     let mut false_ps = ps;
-                    false_ps.solver.assume(Fact::BoolFalse(left_term));
+                    assume_bool(&mut false_ps.solver, left_term, false);
                     let scope = EvaluationScope::new(&false_ps.environment, Some(entry_env));
                     match self.assume_predicate(&mut false_ps.solver, left, false, scope) {
                         true => {}
                         false => false_ps.incomplete_assumptions = true,
                     }
+                    self.propagate_disjunctions(&mut false_ps);
                     if !false_ps.solver.is_contradictory() {
                         out.extend_from(self.eval_expression(
                             right,
@@ -1894,12 +1913,13 @@ impl<'a> FunctionVerifier<'a> {
                                     }
                                     false => {}
                                 }
-                                gps.solver.assume(Fact::BoolTrue(gterm));
+                                assume_bool(&mut gps.solver, gterm, true);
                                 let scope = EvaluationScope::new(&gps.environment, Some(entry_env));
                                 match self.assume_predicate(&mut gps.solver, guard, true, scope) {
                                     true => {}
                                     false => gps.incomplete_assumptions = true,
                                 }
+                                self.propagate_disjunctions(&mut gps);
                                 match gps.solver.is_contradictory() {
                                     false => {
                                         out.extend_from(self.eval_expression(
@@ -3944,6 +3964,145 @@ impl<'a> FunctionVerifier<'a> {
         }
     }
 
+    fn propagate_disjunctions(&self, ps: &mut PathState) {
+        let mut progress = true;
+        loop {
+            match (
+                progress,
+                ps.assumed_disjunctions.is_empty(),
+                ps.solver.is_contradictory(),
+            ) {
+                (true, false, false) => {}
+                _ => break,
+            }
+            progress = false;
+            let mut idx = 0;
+            while idx < ps.assumed_disjunctions.len() {
+                let scope = EvaluationScope::new(
+                    &ps.assumed_disjunctions[idx].environment,
+                    Some(&ps.assumed_disjunctions[idx].entry_environment),
+                );
+                let left_false = self.prove_negated_predicate(
+                    &ps.solver,
+                    &ps.assumed_disjunctions[idx].left,
+                    scope,
+                );
+                let right_false = self.prove_negated_predicate(
+                    &ps.solver,
+                    &ps.assumed_disjunctions[idx].right,
+                    scope,
+                );
+                match (left_false, right_false) {
+                    (true, false) => {
+                        let d = ps.assumed_disjunctions.remove(idx);
+                        match self.assume_callee_predicate(
+                            &mut ps.solver,
+                            &mut ps.assumed_disjunctions,
+                            &d.right,
+                            &d.environment,
+                            &d.entry_environment,
+                        ) {
+                            true => {}
+                            false => ps.incomplete_assumptions = true,
+                        }
+                        progress = true;
+                    }
+                    (false, true) => {
+                        let d = ps.assumed_disjunctions.remove(idx);
+                        match self.assume_callee_predicate(
+                            &mut ps.solver,
+                            &mut ps.assumed_disjunctions,
+                            &d.left,
+                            &d.environment,
+                            &d.entry_environment,
+                        ) {
+                            true => {}
+                            false => ps.incomplete_assumptions = true,
+                        }
+                        progress = true;
+                    }
+                    (true, true) => {
+                        ps.assumed_disjunctions.remove(idx);
+                        ps.solver.assume(Fact::Lt(Term::Const(0), Term::Const(0)));
+                        progress = true;
+                        break;
+                    }
+                    (false, false) => {
+                        idx += 1;
+                    }
+                }
+            }
+        }
+    }
+
+    fn prove_fact_with_disjunctions(
+        &self,
+        solver: &State,
+        assumed_disjunctions: &[AssumedDisjunction],
+        goal: &Fact,
+        depth: usize,
+    ) -> bool {
+        match (
+            solver.prove(goal).is_some(),
+            depth >= 2,
+            assumed_disjunctions.is_empty(),
+        ) {
+            (true, _, _) => return true,
+            (false, true, _) | (false, false, true) => return false,
+            (false, false, false) => {}
+        }
+        for (idx, disj) in assumed_disjunctions.iter().enumerate() {
+            let mut rest = Vec::with_capacity(assumed_disjunctions.len().saturating_sub(1));
+            for (j, d) in assumed_disjunctions.iter().enumerate() {
+                match j != idx {
+                    true => rest.push(d.clone()),
+                    false => {}
+                }
+            }
+            let mut left_solver = solver.clone();
+            let mut left_rest = rest.clone();
+            let left_ok = self.assume_callee_predicate(
+                &mut left_solver,
+                &mut left_rest,
+                &disj.left,
+                &disj.environment,
+                &disj.entry_environment,
+            );
+            let mut right_solver = solver.clone();
+            let mut right_rest = rest;
+            let right_ok = self.assume_callee_predicate(
+                &mut right_solver,
+                &mut right_rest,
+                &disj.right,
+                &disj.environment,
+                &disj.entry_environment,
+            );
+            match (left_ok, right_ok) {
+                (true, true) => {
+                    match self.prove_fact_with_disjunctions(
+                        &left_solver,
+                        &left_rest,
+                        goal,
+                        depth + 1,
+                    ) {
+                        true => match self.prove_fact_with_disjunctions(
+                            &right_solver,
+                            &right_rest,
+                            goal,
+                            depth + 1,
+                        ) {
+                            true => return true,
+                            false => {}
+                        },
+                        false => {}
+                    }
+                }
+                _ => {}
+            }
+        }
+        false
+    }
+
     fn check_fact(
         &mut self,
         ps: &PathState,
@@ -3952,9 +4111,19 @@ impl<'a> FunctionVerifier<'a> {
         label: &str,
         diagnostics: &mut Diagnostics,
     ) {
-        match ps.solver.prove(goal) {
-            Some(_) => self.record_pass(label, None, span),
-            None => {
+        let proved = match (
+            ps.solver.prove(goal).is_some(),
+            ps.assumed_disjunctions.is_empty(),
+        ) {
+            (true, _) => true,
+            (false, true) => false,
+            (false, false) => {
+                self.prove_fact_with_disjunctions(&ps.solver, &ps.assumed_disjunctions, goal, 0)
+            }
+        };
+        match proved {
+            true => self.record_pass(label, None, span),
+            false => {
                 let allow_counterexample = match (
                     ps.incomplete_assumptions,
                     ps.saw_unsupported,
@@ -4333,6 +4502,18 @@ impl<'a> FunctionVerifier<'a> {
                 operator: VerificationUnaryOperator::LogicalNot,
                 operand,
             } => self.prove_predicate(solver, operand, scope),
+            VerificationExpressionKind::And { left, right } => {
+                match self.prove_negated_predicate(solver, left, scope) {
+                    true => true,
+                    false => self.prove_negated_predicate(solver, right, scope),
+                }
+            }
+            VerificationExpressionKind::Or { left, right } => {
+                match self.prove_negated_predicate(solver, left, scope) {
+                    true => self.prove_negated_predicate(solver, right, scope),
+                    false => false,
+                }
+            }
             VerificationExpressionKind::Old(inner) => scope.in_entry().is_some_and(|entry_scope| {
                 self.prove_negated_predicate(solver, inner, entry_scope)
             }),
@@ -4475,8 +4656,6 @@ impl<'a> FunctionVerifier<'a> {
             | VerificationExpressionKind::Let { .. }
             | VerificationExpressionKind::If { .. }
             | VerificationExpressionKind::Match { .. }
-            | VerificationExpressionKind::And { .. }
-            | VerificationExpressionKind::Or { .. }
             | VerificationExpressionKind::Try { .. }
             | VerificationExpressionKind::Unary { .. }
             | VerificationExpressionKind::Struct { .. }
@@ -4576,28 +4755,14 @@ impl<'a> FunctionVerifier<'a> {
             }
             VerificationExpressionKind::Variable(var) => match scope.current.get(*var) {
                 Some(term) => {
-                    match truth {
-                        true => {
-                            solver.assume(Fact::BoolTrue(term.clone()));
-                        }
-                        false => {
-                            solver.assume(Fact::BoolFalse(term.clone()));
-                        }
-                    }
+                    assume_bool(solver, term.clone(), truth);
                     true
                 }
                 None => false,
             },
             VerificationExpressionKind::Field { .. } => match self.expr_to_term(expr, scope) {
                 Some(term) => {
-                    match truth {
-                        true => {
-                            solver.assume(Fact::BoolTrue(term));
-                        }
-                        false => {
-                            solver.assume(Fact::BoolFalse(term));
-                        }
-                    }
+                    assume_bool(solver, term, truth);
                     true
                 }
                 None => false,
@@ -6323,8 +6488,9 @@ export fn dirtyInLambda<C: Allocator + FileSystemWrite>(ctx: C, p: Path): Int
             lambda_try_ok.items
         );
 
-        // 12. `check_fact` (div-by-zero) under incomplete `requires` must report Unknown, NOT Refuted.
-        let (div_inc_diags, div_inc_report) = verify_source(
+        // 12. `check_fact` (div-by-zero) under genuinely unmodeled `requires` (`%`) must report Unknown, NOT Refuted,
+        //     while a modeled disjunctive `requires (x == 1 || x == 2)` now proves `10 / x` cleanly.
+        let (div_disj_ok, _) = verify_source(
             r#"export fn divUnderDisj(x: Int): Int
     requires (x == 1 || x == 2)
 {
@@ -6333,13 +6499,26 @@ export fn dirtyInLambda<C: Allocator + FileSystemWrite>(ctx: C, p: Path): Int
 "#,
         );
         assert!(
+            !div_disj_ok.has_errors(),
+            "modeled disjunctive requires (x == 1 || x == 2) should prove 10 / x: {:?}",
+            div_disj_ok.items
+        );
+        let (div_inc_diags, div_inc_report) = verify_source(
+            r#"export fn divUnderMod(x: Int): Int
+    requires (x % 2 == 1)
+{
+    10 / x
+}
+"#,
+        );
+        assert!(
             div_inc_diags.has_errors(),
-            "unmodeled disjunctive requires cannot prove div-by-zero"
+            "unmodeled modulo requires cannot prove div-by-zero"
         );
         let div_obs: Vec<_> = div_inc_report
             .obligations
             .iter()
-            .filter(|o| o.item == "divUnderDisj" && o.label.contains("division by zero"))
+            .filter(|o| o.item == "divUnderMod" && o.label.contains("division by zero"))
             .collect();
         assert!(
             !div_obs.is_empty() && div_obs.iter().all(|o| o.status == ObligationStatus::Unknown),
