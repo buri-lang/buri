@@ -288,8 +288,11 @@ pub enum ListOperation {
     Drop,
     Slice,
     Fold,
+    FoldCtx,
     Filter,
+    FilterCtx,
     Map,
+    MapCtx,
 }
 
 /// Recognized standard-library string operations.

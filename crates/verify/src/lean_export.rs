@@ -3282,6 +3282,9 @@ fn emit_known_call(
             ListOperation::At | ListOperation::Slice => {
                 Err("list indexing/slicing unsupported in Lean 4 expression position")
             }
+            ListOperation::FoldCtx | ListOperation::FilterCtx | ListOperation::MapCtx => {
+                Err("context-threading list combinators unsupported in Lean 4 expression position")
+            }
         },
         KnownOperation::String(op) => match op {
             StringOperation::Length => {

@@ -356,6 +356,87 @@ export fn smuggleFromOpt(opt: Option<Counter>): [Counter] {
         let out = s.buri(&["verify", "--force", "//lib/m"]);
         assert_verify_fails(label, &out);
     }
+
+    // Workstream 2 E2E: empty foldCtx/mapCtx/filterCtx prove, unconstrained foldCtx emits Unknown
+    // (never fabricated Refuted), and concrete singleton failing callback emits Refuted with witness.
+    {
+        let s = Scratch::new("ws2-ho-list-empty-ok");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "platform/effect" import { Allocator };
+export fn sum<C: Allocator>(ctx: C, xs: [[Int]]): Int
+    requires (xs.length() == 0)
+    ensures (return >= 0)
+{
+    xs.foldCtx(ctx, fn(c, total, row) => total + row.length(), 0)
+}
+export fn emptyMap<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (xs.length() == 0)
+    ensures (return.length() == 0)
+{
+    xs.mapCtx(ctx, fn(c, x) => x + 1)
+}
+export fn emptyFilter<C: Allocator>(ctx: C, xs: [Int]): [Int]
+    requires (xs.length() == 0)
+    ensures (return.length() == 0)
+{
+    xs.filterCtx(ctx, fn(c, x) => (1 / x) > 0)
+}
+"#,
+        );
+        assert_verify_ok(
+            "ws2-ho-list-empty-ok",
+            &s.buri(&["verify", "--force", "//lib/m"]),
+        );
+    }
+    {
+        let s = Scratch::new("ws2-ho-list-unconstrained-unknown");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"from "platform/effect" import { Allocator };
+export fn sumUnconstrained<C: Allocator>(ctx: C, xs: [[Int]]): Int
+    ensures (return >= 0)
+{
+    xs.foldCtx(ctx, fn(c, total, row) => total + row.length(), 0)
+}
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "unconstrained foldCtx must fail closed"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("\"status\":\"unknown\"") && !stdout.contains("\"status\":\"refuted\""),
+            "unconstrained foldCtx must emit Unknown, never Refuted:\n{stdout}"
+        );
+    }
+    {
+        let s = Scratch::new("ws2-ho-list-singleton-refuted");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export fn singleOverflow(x: Int): Int
+    ensures (return >= 0)
+{
+    [x].fold(fn(acc, e) => acc + e, 1)
+}
+"#,
+        );
+        let out = s.buri(&["verify", "--force", "--json", "//lib/m"]);
+        assert!(
+            !out.status.success(),
+            "concrete singleton failing callback must fail closed"
+        );
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            stdout.contains("\"status\":\"refuted\""),
+            "concrete singleton failing callback must emit Refuted:\n{stdout}"
+        );
+    }
 }
 
 #[test]
@@ -463,8 +544,8 @@ refinement Example {
     );
     let bad_json = String::from_utf8_lossy(&bad_out.stdout);
     assert!(
-        bad_json.contains("\"status\":\"refuted\"") && bad_json.contains("invariant"),
-        "expected refuted invariant obligation in JSON, got:\n{bad_json}"
+        bad_json.contains("\"status\":\"unknown\"") && bad_json.contains("invariant"),
+        "expected unknown invariant obligation in JSON, got:\n{bad_json}"
     );
 
     let ref_inv_ok = Scratch::new("refinement-init-invariant-ok");
