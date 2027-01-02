@@ -3977,7 +3977,11 @@ impl<'a> FunctionVerifier<'a> {
             }
             progress = false;
             let mut idx = 0;
-            while idx < ps.assumed_disjunctions.len() {
+            loop {
+                match idx < ps.assumed_disjunctions.len() {
+                    true => {}
+                    false => break,
+                }
                 let scope = EvaluationScope::new(
                     &ps.assumed_disjunctions[idx].environment,
                     Some(&ps.assumed_disjunctions[idx].entry_environment),

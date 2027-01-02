@@ -437,6 +437,41 @@ export fn sumUnconstrained<C: Allocator>(ctx: C, xs: [[Int]]): Int
             "concrete singleton failing callback must emit Refuted:\n{stdout}"
         );
     }
+
+    // Workstream 3 E2E (native): boolean-truth unification & branch disjunction unit propagation
+    // (`roundDue` + `sliceAfter`) and disjunctive safety checks (`10 / x`).
+    {
+        let s = Scratch::new("ws3-native-timer-app");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Slice { export due: Bool, export slept: Int }
+export fn roundDue(slept: Int, every: Int): Bool
+    ensures (return == false || slept >= every || slept + 1 >= every)
+    ensures (return == true || slept < every && slept + 1 < every)
+{
+    if (slept >= every) { true } else if (slept + 1 >= every) { true } else { false }
+}
+export fn sliceAfter(slept: Int, every: Int): Slice
+    ensures reset (return.due == false || return.slept == 0)
+    ensures advance (return.due == true || return.slept == slept + 1)
+    ensures waiting (return.due == true || return.slept < every)
+    ensures ready (return.due == false || slept >= every || slept + 1 >= every)
+{
+    if (roundDue(slept, every)) { Slice { due: true, slept: 0 } } else { Slice { due: false, slept: slept + 1 } }
+}
+export fn divUnderDisj(x: Int): Int
+    requires (x == 1 || x == 2)
+{
+    10 / x
+}
+"#,
+        );
+        assert_verify_ok(
+            "ws3-native-timer-app",
+            &s.buri(&["verify", "--force", "//lib/m"]),
+        );
+    }
 }
 
 #[test]
