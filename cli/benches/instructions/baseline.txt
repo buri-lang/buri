@@ -91,3 +91,4 @@ x86_64 run/sort                               331893921
 x86_64 run/strings                           1160037529
 x86_64 run/tree                              1176636503
 x86_64 test/one-edit                           34518251
+x86_64 verify/contracts                      2815591849

@@ -17,11 +17,25 @@ export struct ServerState {
     export epoch: Int,
 }
 
-export fn pass1(s: ServerState): ServerState { s }
-export fn pass2(s: ServerState): ServerState { pass1(s) }
-export fn pass3(s: ServerState): ServerState { pass2(s) }
-export fn pass4(s: ServerState): ServerState { pass3(s) }
-export fn pass5(s: ServerState): ServerState { pass4(s) }
+export fn pass1(s: ServerState): ServerState {
+    s
+}
+
+export fn pass2(s: ServerState): ServerState {
+    pass1(s)
+}
+
+export fn pass3(s: ServerState): ServerState {
+    pass2(s)
+}
+
+export fn pass4(s: ServerState): ServerState {
+    pass3(s)
+}
+
+export fn pass5(s: ServerState): ServerState {
+    pass4(s)
+}
 
 export fn advanceSession(s: Session): Session
     requires (s.pushSequence < 1000000)
@@ -74,7 +88,8 @@ export fn concatFrame<C: Allocator>(ctx: C, a: [Int], b: [Int]): [Int]
     requires (a.length() <= 1000000 && b.length() <= 1000000)
     ensures (return.length() == a.length() + b.length())
     ensures (forall (i: Int) (0 <= i && i < a.length() => return.at(i) == a.at(i)))
-    ensures (forall (i: Int) (0 <= i && i < b.length() => return.at(a.length() + i) == b.at(i)))
+    ensures (forall (i: Int) (0 <= i && i < b.length() => return.at(a.length() + i)
+        == b.at(i)))
 {
     a.concat(ctx, b)
 }
@@ -94,8 +109,13 @@ export struct RaftNode {
 }
 
 export fn canServeRead(node: RaftNode, callerLeaseValid: Bool): Bool
-    ensures (return == false || (node.role == .Leader && node.leaseValid && callerLeaseValid))
-    ensures (node.role == .Follower || node.role == .Candidate || !node.leaseValid || !callerLeaseValid || return == true)
+    ensures (return == false
+        || node.role == .Leader && node.leaseValid && callerLeaseValid)
+    ensures (node.role == .Follower
+        || node.role == .Candidate
+        || !node.leaseValid
+        || !callerLeaseValid
+        || return == true)
 {
     if (callerLeaseValid && node.leaseValid) {
         match (node.role) {
