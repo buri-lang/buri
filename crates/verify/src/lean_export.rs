@@ -260,7 +260,78 @@ struct BodyObligation {
 const LEAN_PRELUDE: &str = r#"-- Embedded verified prelude for Buri Lean 4 models (schema v1).
 structure BuriFloat where
   bits : UInt64
-  deriving DecidableEq, Repr
+  deriving DecidableEq, Repr, Inhabited
+
+def buri_float_is_nan (x : BuriFloat) : Bool :=
+  ((x.bits &&& 0x7ff0000000000000) == 0x7ff0000000000000) && ((x.bits &&& 0x000fffffffffffff) != 0)
+
+def buri_float_is_zero (x : BuriFloat) : Bool :=
+  (x.bits &&& 0x7fffffffffffffff) == 0
+
+def buri_float_eq (a b : BuriFloat) : Bool :=
+  (a.bits == b.bits) || (buri_float_is_zero a && buri_float_is_zero b) || (buri_float_is_nan a && buri_float_is_nan b)
+
+@[simp, grind =] theorem buri_float_eq_refl (a : BuriFloat) : buri_float_eq a a = true := by
+  simp [buri_float_eq]
+
+class BuriEq (α : Type) where
+  beq : α → α → Bool
+  beq_refl : ∀ x : α, beq x x = true
+
+@[simp, grind =] theorem BuriEq.refl {α : Type} [BuriEq α] (x : α) : BuriEq.beq x x = true :=
+  BuriEq.beq_refl x
+
+instance : BuriEq BuriFloat where
+  beq := buri_float_eq
+  beq_refl := buri_float_eq_refl
+
+instance : BuriEq Int where
+  beq := (· == ·)
+  beq_refl := by intro x; simp
+
+instance : BuriEq Bool where
+  beq := (· == ·)
+  beq_refl := by intro x; simp
+
+instance : BuriEq String where
+  beq := (· == ·)
+  beq_refl := by intro x; simp
+
+instance : BuriEq Char where
+  beq := (· == ·)
+  beq_refl := by intro x; simp
+
+instance : BuriEq Unit where
+  beq _ _ := true
+  beq_refl := by intro _; rfl
+
+def buri_list_eq {α : Type} [BuriEq α] : List α → List α → Bool
+  | [], [] => true
+  | x :: xs, y :: ys => BuriEq.beq x y && buri_list_eq xs ys
+  | _, _ => false
+
+theorem buri_list_eq_refl {α : Type} [BuriEq α] (xs : List α) : buri_list_eq xs xs = true := by
+  induction xs with
+  | nil => rfl
+  | cons x xs ih => simp [buri_list_eq, ih]
+
+instance {α : Type} [BuriEq α] : BuriEq (List α) where
+  beq := buri_list_eq
+  beq_refl := buri_list_eq_refl
+
+instance {α : Type} [BuriEq α] : BuriEq (Option α) where
+  beq a b := match a, b with
+    | none, none => true
+    | some x, some y => BuriEq.beq x y
+    | _, _ => false
+  beq_refl := by intro x; cases x <;> simp
+
+instance {α β : Type} [BuriEq α] [BuriEq β] : BuriEq (α × β) where
+  beq a b := BuriEq.beq a.1 b.1 && BuriEq.beq a.2 b.2
+  beq_refl := by intro x; simp
+
+def buri_prelude_list_slice {A : Type} (xs : List A) (lo hi : Int) : List A :=
+  (xs.drop lo.toNat).take (hi - lo).toNat
 
 def buri_prelude_fold {A B : Type} (xs : List A) (step : B → A → B) (init : B) : B :=
   xs.foldl step init
@@ -1075,38 +1146,213 @@ fn is_builtin_collection_name(name: &str) -> bool {
 }
 
 fn type_supports_decidable_eq(ty: &VerificationType, ctx: &ExportCtx<'_>) -> bool {
+    type_supports_decidable_eq_inner(ty, ctx, &mut HashSet::new())
+}
+
+fn type_supports_decidable_eq_inner(
+    ty: &VerificationType,
+    ctx: &ExportCtx<'_>,
+    visiting: &mut HashSet<TyConId>,
+) -> bool {
     match ty {
         VerificationType::Primitive(p) => *p != Prim::U128,
-        VerificationType::Unit => true,
-        VerificationType::Tuple(elems) => elems.iter().all(|e| type_supports_decidable_eq(e, ctx)),
-        VerificationType::Array(inner) => type_supports_decidable_eq(inner, ctx),
+        VerificationType::Unit | VerificationType::Context { .. } => true,
+        VerificationType::Tuple(elems) => elems
+            .iter()
+            .all(|e| type_supports_decidable_eq_inner(e, ctx, visiting)),
+        VerificationType::Array(inner) => type_supports_decidable_eq_inner(inner, ctx, visiting),
         VerificationType::Constructed {
             constructor,
             type_arguments,
         } => {
-            let args_ok = type_arguments
+            match type_arguments
                 .iter()
-                .all(|a| type_supports_decidable_eq(a, ctx));
+                .all(|a| type_supports_decidable_eq_inner(a, ctx, visiting))
+            {
+                false => return false,
+                true => {}
+            }
             match (
-                args_ok,
                 ctx.program.structs.get(constructor),
                 ctx.program.enums.get(constructor),
             ) {
-                (false, _, _) => false,
-                (true, Some(s), _) => {
-                    match (is_builtin_collection_name(&s.name), s.type_params == 0) {
-                        (true, _) | (_, true) => true,
-                        (false, false) => false,
-                    }
-                }
-                (true, None, Some(e)) => match (is_builtin_option(e), e.type_params == 0) {
-                    (true, _) | (_, true) => true,
+                (Some(s), _) => match (is_builtin_collection_name(&s.name), s.type_params == 0) {
+                    (true, _) => true,
                     (false, false) => false,
+                    (false, true) => match visiting.insert(*constructor) {
+                        false => true,
+                        true => {
+                            let ok = s
+                                .field_types
+                                .iter()
+                                .all(|f| type_supports_decidable_eq_inner(f, ctx, visiting));
+                            visiting.remove(constructor);
+                            ok
+                        }
+                    },
                 },
-                (true, None, None) => false,
+                (None, Some(e)) => match (is_builtin_option(e), e.type_params == 0) {
+                    (true, _) => true,
+                    (false, false) => false,
+                    (false, true) => match visiting.insert(*constructor) {
+                        false => true,
+                        true => {
+                            let ok = e.variants.iter().all(|v| {
+                                v.field_types
+                                    .iter()
+                                    .all(|f| type_supports_decidable_eq_inner(f, ctx, visiting))
+                            });
+                            visiting.remove(constructor);
+                            ok
+                        }
+                    },
+                },
+                (None, None) => false,
             }
         }
-        VerificationType::Context { .. } => true,
+        VerificationType::Parameter(_)
+        | VerificationType::Function { .. }
+        | VerificationType::SelfType
+        | VerificationType::Unknown => false,
+    }
+}
+
+fn type_supports_inhabited(ty: &VerificationType, ctx: &ExportCtx<'_>) -> bool {
+    type_supports_inhabited_inner(ty, ctx, &mut HashSet::new())
+}
+
+fn type_supports_inhabited_inner(
+    ty: &VerificationType,
+    ctx: &ExportCtx<'_>,
+    visiting: &mut HashSet<TyConId>,
+) -> bool {
+    match ty {
+        VerificationType::Primitive(p) => *p != Prim::U128,
+        VerificationType::Unit | VerificationType::Context { .. } => true,
+        VerificationType::Tuple(elems) => elems
+            .iter()
+            .all(|e| type_supports_inhabited_inner(e, ctx, visiting)),
+        VerificationType::Array(_) => true,
+        VerificationType::Constructed {
+            constructor,
+            type_arguments,
+        } => match (
+            ctx.program.structs.get(constructor),
+            ctx.program.enums.get(constructor),
+        ) {
+            (Some(s), _) => match (is_builtin_collection_name(&s.name), s.type_params == 0) {
+                (true, _) => true,
+                (false, false) => false,
+                (false, true) => match visiting.insert(*constructor) {
+                    false => false,
+                    true => {
+                        let ok = s
+                            .field_types
+                            .iter()
+                            .all(|f| type_supports_inhabited_inner(f, ctx, visiting));
+                        visiting.remove(constructor);
+                        ok
+                    }
+                },
+            },
+            (None, Some(e)) => match (
+                is_builtin_option(e),
+                e.type_params == 0,
+                type_arguments.is_empty(),
+            ) {
+                (true, _, _) => true,
+                (false, true, true) => match visiting.insert(*constructor) {
+                    false => false,
+                    true => {
+                        let ok = e.variants.first().is_some_and(|v| {
+                            v.field_types
+                                .iter()
+                                .all(|f| type_supports_inhabited_inner(f, ctx, visiting))
+                        });
+                        visiting.remove(constructor);
+                        ok
+                    }
+                },
+                (false, _, _) => false,
+            },
+            (None, None) => false,
+        },
+        VerificationType::Parameter(_)
+        | VerificationType::Function { .. }
+        | VerificationType::SelfType
+        | VerificationType::Unknown => false,
+    }
+}
+
+fn type_supports_buri_eq(ty: &VerificationType, ctx: &ExportCtx<'_>) -> bool {
+    type_supports_buri_eq_inner(ty, ctx, &mut HashSet::new())
+}
+
+fn type_supports_buri_eq_inner(
+    ty: &VerificationType,
+    ctx: &ExportCtx<'_>,
+    visiting: &mut HashSet<TyConId>,
+) -> bool {
+    match ty {
+        VerificationType::Primitive(p) => *p != Prim::U128,
+        VerificationType::Unit | VerificationType::Context { .. } => true,
+        VerificationType::Tuple(elems) => elems
+            .iter()
+            .all(|e| type_supports_buri_eq_inner(e, ctx, visiting)),
+        VerificationType::Array(inner) => type_supports_buri_eq_inner(inner, ctx, visiting),
+        VerificationType::Constructed {
+            constructor,
+            type_arguments,
+        } => {
+            match type_arguments
+                .iter()
+                .all(|a| type_supports_buri_eq_inner(a, ctx, visiting))
+            {
+                false => return false,
+                true => {}
+            }
+            match (
+                ctx.program.structs.get(constructor),
+                ctx.program.enums.get(constructor),
+            ) {
+                (Some(s), _) => match (is_builtin_collection_name(&s.name), s.type_params == 0) {
+                    (true, _) => true,
+                    (false, false) => false,
+                    (false, true) => match visiting.insert(*constructor) {
+                        false => false,
+                        true => {
+                            let ok = s
+                                .field_types
+                                .iter()
+                                .all(|f| type_supports_buri_eq_inner(f, ctx, visiting));
+                            visiting.remove(constructor);
+                            ok
+                        }
+                    },
+                },
+                (None, Some(e)) => match (
+                    is_builtin_option(e),
+                    e.type_params == 0,
+                    e.variants.is_empty(),
+                ) {
+                    (true, _, _) => true,
+                    (false, true, false) => match visiting.insert(*constructor) {
+                        false => false,
+                        true => {
+                            let ok = e.variants.iter().all(|v| {
+                                v.field_types
+                                    .iter()
+                                    .all(|f| type_supports_buri_eq_inner(f, ctx, visiting))
+                            });
+                            visiting.remove(constructor);
+                            ok
+                        }
+                    },
+                    (false, _, _) => false,
+                },
+                (None, None) => false,
+            }
+        }
         VerificationType::Parameter(_)
         | VerificationType::Function { .. }
         | VerificationType::SelfType
@@ -1380,13 +1626,71 @@ fn emit_enum(out: &mut String, e: &VerificationEnum, ctx: &mut ExportCtx<'_>) {
     for line in &variant_lines {
         let _ = writeln!(out, "{line}");
     }
-    match all_dec_eq {
-        true => {
+    let self_ty = VerificationType::Constructed {
+        constructor: e.id,
+        type_arguments: Vec::new(),
+    };
+    let first_inhabited = match e.type_params == 0 {
+        true => type_supports_inhabited(&self_ty, ctx),
+        false => false,
+    };
+    let can_buri_eq = match e.type_params == 0 {
+        true => type_supports_buri_eq(&self_ty, ctx),
+        false => false,
+    };
+    match (all_dec_eq, first_inhabited) {
+        (true, true) => {
+            let _ = writeln!(out, "  deriving DecidableEq, Inhabited");
+        }
+        (true, false) => {
             let _ = writeln!(out, "  deriving DecidableEq");
+        }
+        (false, true) => {
+            let _ = writeln!(out, "  deriving Inhabited");
+        }
+        (false, false) => {}
+    }
+    let _ = writeln!(out);
+    match can_buri_eq {
+        true => {
+            let _ = writeln!(out, "instance : BuriEq {ename} where");
+            let _ = writeln!(out, "  beq a b := match a, b with");
+            for (vidx, variant) in e.variants.iter().enumerate() {
+                let vname = format!("v_{vidx}_{}", sanitize_raw(&variant.name));
+                match variant.field_types.is_empty() {
+                    true => {
+                        let _ = writeln!(out, "    | .{vname}, .{vname} => true");
+                    }
+                    false => {
+                        let lhs_vars: Vec<String> = (0..variant.field_types.len())
+                            .map(|i| format!("a_{i}"))
+                            .collect();
+                        let rhs_vars: Vec<String> = (0..variant.field_types.len())
+                            .map(|i| format!("b_{i}"))
+                            .collect();
+                        let checks: Vec<String> = (0..variant.field_types.len())
+                            .map(|i| format!("BuriEq.beq a_{i} b_{i}"))
+                            .collect();
+                        let _ = writeln!(
+                            out,
+                            "    | .{vname} {}, .{vname} {} => {}",
+                            lhs_vars.join(" "),
+                            rhs_vars.join(" "),
+                            checks.join(" && ")
+                        );
+                    }
+                }
+            }
+            match e.variants.len() > 1 {
+                true => {
+                    let _ = writeln!(out, "    | _, _ => false");
+                }
+                false => {}
+            }
+            let _ = writeln!(out, "  beq_refl := by intro x; cases x <;> simp\n");
         }
         false => {}
     }
-    let _ = writeln!(out);
     ctx.exported_types.insert(e.id, true);
     ctx.manifest.definitions.push(LeanManifestDefinition {
         name: e.name.clone(),
@@ -1465,13 +1769,50 @@ fn emit_struct(
     for line in &field_lines {
         let _ = writeln!(out, "{line}");
     }
-    match all_dec_eq {
-        true => {
+    let self_ty = VerificationType::Constructed {
+        constructor: s.id,
+        type_arguments: Vec::new(),
+    };
+    let can_inhabited = match s.type_params == 0 {
+        true => type_supports_inhabited(&self_ty, ctx),
+        false => false,
+    };
+    let can_buri_eq = match s.type_params == 0 {
+        true => type_supports_buri_eq(&self_ty, ctx),
+        false => false,
+    };
+    match (all_dec_eq, can_inhabited) {
+        (true, true) => {
+            let _ = writeln!(out, "  deriving DecidableEq, Inhabited");
+        }
+        (true, false) => {
             let _ = writeln!(out, "  deriving DecidableEq");
+        }
+        (false, true) => {
+            let _ = writeln!(out, "  deriving Inhabited");
+        }
+        (false, false) => {}
+    }
+    let _ = writeln!(out);
+    match can_buri_eq {
+        true => {
+            let _ = writeln!(out, "instance : BuriEq {sname} where");
+            match s.field_types.is_empty() {
+                true => {
+                    let _ = writeln!(out, "  beq _ _ := true");
+                    let _ = writeln!(out, "  beq_refl := by intro _; rfl\n");
+                }
+                false => {
+                    let checks: Vec<String> = (0..s.field_types.len())
+                        .map(|i| format!("BuriEq.beq a.f_{i} b.f_{i}"))
+                        .collect();
+                    let _ = writeln!(out, "  beq a b := {}", checks.join(" && "));
+                    let _ = writeln!(out, "  beq_refl := by intro x; simp\n");
+                }
+            }
         }
         false => {}
     }
-    let _ = writeln!(out);
     ctx.exported_types.insert(s.id, true);
 
     match (!s.invariants.is_empty(), s.self_variable) {
@@ -2552,6 +2893,27 @@ fn collect_body_obligations(
                     }
                     _ => {}
                 },
+                VerificationCallee::Known {
+                    operation: KnownOperation::List(ListOperation::Slice),
+                    ..
+                } => match arguments.as_slice() {
+                    [xs_e, lo_e, hi_e] => {
+                        let xs = emit_expr(xs_e, env, entry_env, ctx)?;
+                        let lo = emit_expr(lo_e, env, entry_env, ctx)?;
+                        let hi = emit_expr(hi_e, env, entry_env, ctx)?;
+                        out.push(BodyObligation {
+                            suffix: "slice_bounds",
+                            kind: "list_bounds",
+                            extra_binders: extra_binders.clone(),
+                            path_hyps: path_hyps.clone(),
+                            goal: format!(
+                                "(0 ≤ {lo} ∧ {lo} ≤ {hi} ∧ {hi} ≤ (({xs}).length : Int))"
+                            ),
+                            span: expr.span,
+                        });
+                    }
+                    _ => {}
+                },
                 VerificationCallee::Known { .. }
                 | VerificationCallee::Trait { .. }
                 | VerificationCallee::RefinementProject
@@ -2692,11 +3054,32 @@ fn collect_body_obligations(
             }
             Ok(())
         }
+        VerificationExpressionKind::Index { base, index, .. } => {
+            collect_body_obligations(
+                base,
+                env,
+                entry_env,
+                current_fn,
+                ctx,
+                extra_binders,
+                path_hyps,
+                out,
+            )?;
+            collect_body_obligations(
+                index,
+                env,
+                entry_env,
+                current_fn,
+                ctx,
+                extra_binders,
+                path_hyps,
+                out,
+            )
+        }
         VerificationExpressionKind::Literal(_)
         | VerificationExpressionKind::Variable(_)
         | VerificationExpressionKind::Constant(_)
         | VerificationExpressionKind::Try { .. }
-        | VerificationExpressionKind::Index { .. }
         | VerificationExpressionKind::FunctionReference { .. }
         | VerificationExpressionKind::Forall { .. }
         | VerificationExpressionKind::Unsupported { .. } => Ok(()),
@@ -2894,12 +3277,14 @@ fn emit_expr(
                 VerificationPrimitiveOperator::GreaterThanOrEqual => {
                     Ok(format!("(decide ({l} ≥ {r}))"))
                 }
-                VerificationPrimitiveOperator::FloatEqual
-                | VerificationPrimitiveOperator::FloatNotEqual
-                | VerificationPrimitiveOperator::BitwiseAnd
+                VerificationPrimitiveOperator::FloatEqual => Ok(format!("(buri_float_eq {l} {r})")),
+                VerificationPrimitiveOperator::FloatNotEqual => {
+                    Ok(format!("(!(buri_float_eq {l} {r}))"))
+                }
+                VerificationPrimitiveOperator::BitwiseAnd
                 | VerificationPrimitiveOperator::BitwiseOr
                 | VerificationPrimitiveOperator::BitwiseXor => {
-                    Err("bitwise/float operator unsupported in Lean 4 export")
+                    Err("bitwise operator unsupported in Lean 4 export")
                 }
             }
         }
@@ -3079,6 +3464,18 @@ fn emit_expr(
                 }
                 _ => Err("unsupported trait call arity in Lean 4 export"),
             },
+            VerificationCallee::Trait {
+                structural_equality: false,
+                reflexive_equality: true,
+                ..
+            } => match arguments.as_slice() {
+                [l_e, r_e] => {
+                    let l = emit_expr(l_e, env, entry_env, ctx)?;
+                    let r = emit_expr(r_e, env, entry_env, ctx)?;
+                    Ok(format!("(BuriEq.beq {l} {r})"))
+                }
+                _ => Err("unsupported trait call arity in Lean 4 export"),
+            },
             VerificationCallee::RefinementProject => match &ctx.refinement_proj {
                 Some(pn) => {
                     let mut args = Vec::with_capacity(arguments.len());
@@ -3093,8 +3490,14 @@ fn emit_expr(
                 Err("opaque/trait call unsupported in Lean 4 export")
             }
         },
+        VerificationExpressionKind::Index { base, index, .. } => {
+            let xs = emit_expr(base, env, entry_env, ctx)?;
+            let idx = emit_expr(index, env, entry_env, ctx)?;
+            Ok(format!(
+                "(if 0 ≤ {idx} then ({xs})[({idx}).toNat]? else none)"
+            ))
+        }
         VerificationExpressionKind::Try { .. }
-        | VerificationExpressionKind::Index { .. }
         | VerificationExpressionKind::Forall { .. }
         | VerificationExpressionKind::Unsupported { .. } => {
             Err("expression form unsupported in Lean 4 export")
@@ -3279,8 +3682,41 @@ fn emit_known_call(
                 )?;
                 Ok(format!("(buri_prelude_map {xs} {f})"))
             }
-            ListOperation::At | ListOperation::Slice => {
-                Err("list indexing/slicing unsupported in Lean 4 expression position")
+            ListOperation::At => {
+                let xs = emit_expr(
+                    arguments.first().ok_or("missing at list")?,
+                    env,
+                    entry_env,
+                    ctx,
+                )?;
+                let idx = emit_expr(
+                    arguments.get(1).ok_or("missing at index")?,
+                    env,
+                    entry_env,
+                    ctx,
+                )?;
+                Ok(format!("(({xs})[({idx}).toNat]!)"))
+            }
+            ListOperation::Slice => {
+                let xs = emit_expr(
+                    arguments.first().ok_or("missing slice list")?,
+                    env,
+                    entry_env,
+                    ctx,
+                )?;
+                let lo = emit_expr(
+                    arguments.get(1).ok_or("missing slice start")?,
+                    env,
+                    entry_env,
+                    ctx,
+                )?;
+                let hi = emit_expr(
+                    arguments.get(2).ok_or("missing slice end")?,
+                    env,
+                    entry_env,
+                    ctx,
+                )?;
+                Ok(format!("(buri_prelude_list_slice {xs} {lo} {hi})"))
             }
             ListOperation::FoldCtx | ListOperation::FilterCtx | ListOperation::MapCtx => {
                 Err("context-threading list combinators unsupported in Lean 4 expression position")
@@ -3896,13 +4332,17 @@ fn emit_prop(
                 VerificationPrimitiveOperator::LessThanOrEqual => "≤",
                 VerificationPrimitiveOperator::GreaterThan => ">",
                 VerificationPrimitiveOperator::GreaterThanOrEqual => "≥",
+                VerificationPrimitiveOperator::FloatEqual => {
+                    return Ok(format!("(buri_float_eq {l} {r} = true)"));
+                }
+                VerificationPrimitiveOperator::FloatNotEqual => {
+                    return Ok(format!("(buri_float_eq {l} {r} = false)"));
+                }
                 VerificationPrimitiveOperator::Add
                 | VerificationPrimitiveOperator::Subtract
                 | VerificationPrimitiveOperator::Multiply
                 | VerificationPrimitiveOperator::Divide
                 | VerificationPrimitiveOperator::Remainder
-                | VerificationPrimitiveOperator::FloatEqual
-                | VerificationPrimitiveOperator::FloatNotEqual
                 | VerificationPrimitiveOperator::BitwiseAnd
                 | VerificationPrimitiveOperator::BitwiseOr
                 | VerificationPrimitiveOperator::BitwiseXor => {
@@ -3923,6 +4363,22 @@ fn emit_prop(
                 let l = emit_expr(l_e, env, entry_env, ctx)?;
                 let r = emit_expr(r_e, env, entry_env, ctx)?;
                 Ok(format!("({l} = {r})"))
+            }
+            _ => Err("unsupported equality arity in proposition"),
+        },
+        VerificationExpressionKind::Call {
+            callee:
+                VerificationCallee::Trait {
+                    structural_equality: false,
+                    reflexive_equality: true,
+                    ..
+                },
+            arguments,
+        } => match arguments.as_slice() {
+            [l_e, r_e] => {
+                let l = emit_expr(l_e, env, entry_env, ctx)?;
+                let r = emit_expr(r_e, env, entry_env, ctx)?;
+                Ok(format!("(BuriEq.beq {l} {r} = true)"))
             }
             _ => Err("unsupported equality arity in proposition"),
         },

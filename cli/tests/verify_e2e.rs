@@ -437,6 +437,41 @@ export fn sumUnconstrained<C: Allocator>(ctx: C, xs: [[Int]]): Int
             "concrete singleton failing callback must emit Refuted:\n{stdout}"
         );
     }
+
+    // Workstream 3 E2E (native): boolean-truth unification & branch disjunction unit propagation
+    // (`roundDue` + `sliceAfter`) and disjunctive safety checks (`10 / x`).
+    {
+        let s = Scratch::new("ws3-native-timer-app");
+        s.write("lib/m/BUILD.buri", "library {}\n");
+        s.write(
+            "lib/m/lib.buri",
+            r#"export struct Slice { export due: Bool, export slept: Int }
+export fn roundDue(slept: Int, every: Int): Bool
+    ensures (return == false || slept >= every || slept + 1 >= every)
+    ensures (return == true || slept < every && slept + 1 < every)
+{
+    if (slept >= every) { true } else if (slept + 1 >= every) { true } else { false }
+}
+export fn sliceAfter(slept: Int, every: Int): Slice
+    ensures reset (return.due == false || return.slept == 0)
+    ensures advance (return.due == true || return.slept == slept + 1)
+    ensures waiting (return.due == true || return.slept < every)
+    ensures ready (return.due == false || slept >= every || slept + 1 >= every)
+{
+    if (roundDue(slept, every)) { Slice { due: true, slept: 0 } } else { Slice { due: false, slept: slept + 1 } }
+}
+export fn divUnderDisj(x: Int): Int
+    requires (x == 1 || x == 2)
+{
+    10 / x
+}
+"#,
+        );
+        assert_verify_ok(
+            "ws3-native-timer-app",
+            &s.buri(&["verify", "--force", "//lib/m"]),
+        );
+    }
 }
 
 #[test]
@@ -1138,12 +1173,85 @@ export fn choosePos(flag: Bool, x: Int): Int
 }
 "#,
         ),
+        (
+            "lean-real-ws3-batch",
+            r#"from "platform/effect" import { Allocator };
+export fn proposed<C: Allocator>(ctx: C, earlier: [Int], pending: [Int]): [Int]
+    requires (earlier.length() <= 9223372036854775807 - pending.length())
+    ensures (return.length() == earlier.length() + pending.length())
+    ensures (forall (i: Int) (0 <= i && i < earlier.length() => return.at(i) == earlier.at(i)))
+    ensures (forall (i: Int) (0 <= i && i < pending.length() => return.at(earlier.length() + i) == pending.at(i)))
+{
+    earlier.concat(ctx, pending)
+}
+"#,
+        ),
+        (
+            "lean-real-ws3-access",
+            r#"export struct Step { export at: Int, export grants: [Str] }
+export struct Access { export initial: [Str], export steps: [Step] }
+impl Access {
+    export fn permissionsAt(self, now: Int): [Str] {
+        self.steps.fold(fn(a, s) => if (s.at <= now) { s.grants } else { a }, self.initial)
+    }
+    export fn since(self, now: Int): Access
+        ensures (return.initial == self.permissionsAt(now))
+        ensures (return.initial.length() == self.permissionsAt(now).length())
+        ensures (forall (i: Int) (0 <= i && i < return.initial.length() => return.initial.at(i) == self.permissionsAt(now).at(i)))
+    {
+        Access { initial: self.permissionsAt(now), steps: [] }
+    }
+}
+"#,
+        ),
+        (
+            "lean-real-ws3-float",
+            r#"from "platform/effect" import { Allocator };
+derive Equal for Entry;
+export struct Entry { export name: Str, export fields: [Float] }
+export fn copy(xs: [Entry]): [Entry]
+    ensures (return == xs)
+{ xs }
+export fn field(e: Entry): [Float]
+    ensures (return == e.fields)
+{ e.fields }
+export fn append<C: Allocator>(ctx: C, xs: [Entry], x: Entry): [Entry]
+    ensures (return.length() == xs.length() + 1)
+    ensures (forall (i: Int) (0 <= i && i < xs.length() => return.at(i) == xs.at(i)))
+{ xs.push(ctx, x) }
+export fn pair(id: Int): (Entry, Int)
+    ensures (return.1 == id)
+{ (Entry { name: "", fields: [] }, id) }
+"#,
+        ),
+        (
+            "lean-real-ws3-timer-app",
+            r#"derive Equal, Show for Slice;
+export struct Slice { export due: Bool, export slept: Int }
+export fn roundDue(slept: Int, every: Int): Bool
+    ensures (return == false || slept >= every || slept + 1 >= every)
+    ensures (return == true || slept < every && slept + 1 < every)
+{
+    if (slept >= every) { true } else if (slept + 1 >= every) { true } else { false }
+}
+export fn sliceAfter(slept: Int, every: Int): Slice
+    ensures reset (return.due == false || return.slept == 0)
+    ensures advance (return.due == true || return.slept == slept + 1)
+    ensures waiting (return.due == true || return.slept < every)
+    ensures ready (return.due == false || slept >= every || slept + 1 >= every)
+{
+    if (roundDue(slept, every)) { Slice { due: true, slept: 0 } } else { Slice { due: false, slept: slept + 1 } }
+}
+"#,
+        ),
     ];
 
     for (label, src) in positive_cases {
         let s = Scratch::new(label);
         s.write("lib/m/BUILD.buri", "library {}\n");
         s.write("lib/m/lib.buri", src);
+        let native_out = s.buri(&["verify", "--force", "//lib/m"]);
+        assert_verify_ok(&format!("{label}-native"), &native_out);
         let out = s.buri(&["verify", "--lean", "--force", "//lib/m"]);
         assert_verify_ok(label, &out);
     }
@@ -1175,11 +1283,63 @@ export fn save<C: Allocator + FileSystemWrite>(ctx: C, file: Path): Result<(), I
 }
 "#,
         ),
+        (
+            "lean-real-ws3-neg-batch-swap",
+            r#"from "platform/effect" import { Allocator };
+export fn proposedSwapped<C: Allocator>(ctx: C, earlier: [Int], pending: [Int]): [Int]
+    requires (earlier.length() <= 9223372036854775807 - pending.length())
+    ensures (forall (i: Int) (0 <= i && i < earlier.length() => return.at(i) == earlier.at(i)))
+{
+    pending.concat(ctx, earlier)
+}
+"#,
+        ),
+        (
+            "lean-real-ws3-neg-access-stale",
+            r#"export struct Step { export at: Int, export grants: [Str] }
+export struct Access { export initial: [Str], export steps: [Step] }
+impl Access {
+    export fn permissionsAt(self, now: Int): [Str] {
+        self.steps.fold(fn(a, s) => if (s.at <= now) { s.grants } else { a }, self.initial)
+    }
+    export fn sinceStale(self, now: Int): Access
+        ensures (return.initial == self.permissionsAt(now))
+    {
+        Access { initial: self.initial, steps: [] }
+    }
+}
+"#,
+        ),
+        (
+            "lean-real-ws3-neg-float-mutated",
+            r#"derive Equal for Entry;
+export struct Entry { export name: Str, export fields: [Float] }
+export fn badCopy(xs: [Entry]): [Entry]
+    ensures (return == xs)
+{ [] }
+"#,
+        ),
+        (
+            "lean-real-ws3-neg-float-neg-zero",
+            r#"export fn negZeroNotDistinct(a: Float, b: Float): Bool
+    requires (a == 0.0 && b == -0.0)
+    ensures (a != b)
+{
+    a != b
+}
+"#,
+        ),
     ];
     for (label, src) in negative_cases {
         let s = Scratch::new(label);
         s.write("lib/m/BUILD.buri", "library {}\n");
         s.write("lib/m/lib.buri", src);
+        if label.starts_with("lean-real-ws3-neg-") {
+            assert_verify_fails(
+                &format!("{label}-native"),
+                &s.buri(&["verify", "--force", "//lib/m"]),
+            );
+        }
         assert_verify_fails(label, &s.buri(&["verify", "--lean", "--force", "//lib/m"]));
     }
 
