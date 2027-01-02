@@ -291,6 +291,7 @@ impl Gate {
                     "build/programs",
                     "build/programs-written",
                     "test/one-edit",
+                    "verify/contracts",
                 ]
                 .map(String::from),
             );
@@ -328,6 +329,14 @@ impl Gate {
                 buri,
                 &["lint", "//..."],
                 &fresh(&mixed_10k()),
+                &[],
+                cpu,
+            ),
+            "verify/contracts" => self.counted(
+                name,
+                buri,
+                &["verify", "--force", "//..."],
+                &fresh(&benches.join("instructions/verify")),
                 &[],
                 cpu,
             ),

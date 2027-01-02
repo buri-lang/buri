@@ -171,8 +171,8 @@ pub enum Proof {
 
 /// Canonical affine form `constant + sum(coeff * atom)` with `atoms` sorted by
 /// `Term`'s `Ord` and all zero coefficients dropped.
-#[derive(Clone, PartialEq, Eq, Debug)]
-struct LinearForm {
+#[derive(Clone, PartialEq, Eq, Hash, Debug)]
+pub struct LinearForm {
     constant: i128,
     terms: Vec<(Term, i128)>,
 }
@@ -222,7 +222,7 @@ fn scale_linear(k: i128, a: LinearForm) -> Option<LinearForm> {
     Some(LinearForm { constant, terms })
 }
 
-fn norm_linear(t: &Term) -> Option<LinearForm> {
+pub fn norm_linear(t: &Term) -> Option<LinearForm> {
     norm_linear_d(t, MAX_DEPTH)
 }
 

@@ -1,0 +1,136 @@
+from "platform/effect" import { Allocator };
+
+// Realistic verification workload for CI instruction-count regression gating:
+// - nested structs with invariants + contract-free pass-through functions,
+// - sequential pure helper calls + array literals,
+// - collection frames (push, concat),
+// - disjunctive helper contracts + Raft-style lease gate.
+
+export struct Session {
+    export replayFloor: Int,
+    export pushSequence: Int,
+    invariant (self.replayFloor <= self.pushSequence),
+}
+
+export struct ServerState {
+    export session: Session,
+    export epoch: Int,
+}
+
+export fn pass1(s: ServerState): ServerState {
+    s
+}
+
+export fn pass2(s: ServerState): ServerState {
+    pass1(s)
+}
+
+export fn pass3(s: ServerState): ServerState {
+    pass2(s)
+}
+
+export fn pass4(s: ServerState): ServerState {
+    pass3(s)
+}
+
+export fn pass5(s: ServerState): ServerState {
+    pass4(s)
+}
+
+export fn advanceSession(s: Session): Session
+    requires (s.pushSequence < 1000000)
+    ensures (return.pushSequence == s.pushSequence + 1)
+{
+    Session { replayFloor: s.replayFloor, pushSequence: s.pushSequence + 1 }
+}
+
+export fn step(x: Int): Int
+    requires (x >= 0 && x < 100000)
+    ensures (return == x + 1)
+{
+    x + 1
+}
+
+export fn pureCallChain(x0: Int): Int
+    requires (x0 >= 0 && x0 < 1000)
+    ensures (return >= 25 && return < 1025)
+{
+    let arr = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19];
+    let _ = arr.length();
+    let x1 = step(x0);
+    let x2 = step(x1);
+    let x3 = step(x2);
+    let x4 = step(x3);
+    let x5 = step(x4);
+    let x6 = step(x5);
+    let x7 = step(x6);
+    let x8 = step(x7);
+    let x9 = step(x8);
+    let x10 = step(x9);
+    let x11 = step(x10);
+    let x12 = step(x11);
+    let x13 = step(x12);
+    let x14 = step(x13);
+    let x15 = step(x14);
+    let x16 = step(x15);
+    let x17 = step(x16);
+    let x18 = step(x17);
+    let x19 = step(x18);
+    let x20 = step(x19);
+    let x21 = step(x20);
+    let x22 = step(x21);
+    let x23 = step(x22);
+    let x24 = step(x23);
+    step(x24)
+}
+
+export fn concatFrame<C: Allocator>(ctx: C, a: [Int], b: [Int]): [Int]
+    requires (a.length() <= 1000000 && b.length() <= 1000000)
+    ensures (return.length() == a.length() + b.length())
+    ensures (forall (i: Int) (0 <= i && i < a.length() => return.at(i) == a.at(i)))
+    ensures (forall (i: Int) (0 <= i && i < b.length() => return.at(a.length() + i)
+        == b.at(i)))
+{
+    a.concat(ctx, b)
+}
+
+derive Equal for Role;
+export enum Role {
+    Follower,
+    Candidate,
+    Leader,
+}
+
+export struct RaftNode {
+    export term: Int,
+    export role: Role,
+    export leaseValid: Bool,
+    invariant (self.term >= 0),
+}
+
+export fn canServeRead(node: RaftNode, callerLeaseValid: Bool): Bool
+    ensures (return == false
+        || node.role == .Leader && node.leaseValid && callerLeaseValid)
+    ensures (node.role == .Follower
+        || node.role == .Candidate
+        || !node.leaseValid
+        || !callerLeaseValid
+        || return == true)
+{
+    if (callerLeaseValid && node.leaseValid) {
+        match (node.role) {
+            .Leader => true,
+            .Follower => false,
+            .Candidate => false,
+        }
+    } else {
+        false
+    }
+}
+
+export fn dispatchRead(node: RaftNode): Bool
+    requires (node.role == .Leader && node.leaseValid)
+    ensures (return == true)
+{
+    canServeRead(node, true)
+}

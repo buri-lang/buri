@@ -9,9 +9,48 @@
 //! [`cert::check`], so a bug here fails closed and can never admit an unsound
 //! `--release` optimization.
 
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, VecDeque};
 
-use crate::cert::{self, Fact, Proof, Term};
+use crate::cert::{self, Fact, LinearForm, Proof, Term};
+
+/// Deterministic solver-work counters for regression and scaling-law tests.
+#[derive(Clone, Copy, Default, Debug, PartialEq, Eq)]
+pub struct SolverMetrics {
+    pub contradiction_scans: u64,
+    pub prove_calls: u64,
+    pub eq_bfs_calls: u64,
+    pub linear_shift_rebuilds: u64,
+    pub verified_functions: u64,
+}
+
+thread_local! {
+    static SOLVER_METRICS: Cell<SolverMetrics> = const { Cell::new(SolverMetrics {
+        contradiction_scans: 0,
+        prove_calls: 0,
+        eq_bfs_calls: 0,
+        linear_shift_rebuilds: 0,
+        verified_functions: 0,
+    }) };
+}
+
+pub fn note_verified_function() {
+    bump_metric(|m| m.verified_functions = m.verified_functions.saturating_add(1));
+}
+
+pub fn reset_solver_metrics() {
+    SOLVER_METRICS.set(SolverMetrics::default());
+}
+
+pub fn solver_metrics() -> SolverMetrics {
+    SOLVER_METRICS.get()
+}
+
+fn bump_metric(f: impl FnOnce(&mut SolverMetrics)) {
+    let mut m = SOLVER_METRICS.get();
+    f(&mut m);
+    SOLVER_METRICS.set(m);
+}
 
 /// One proven edge `from + offset <= to` in the sparse difference graph.
 #[derive(Clone, Debug)]
@@ -22,7 +61,7 @@ struct DiffEdge {
 }
 
 /// Active fact state along one path through a function body.
-#[derive(Clone, Default, Debug)]
+#[derive(Default, Debug)]
 pub struct State {
     pub env: Vec<Fact>,
     /// Direct lookup from a known `Fact` to its `Proof`.
@@ -44,6 +83,42 @@ pub struct State {
     hi: HashMap<Term, (i128, Proof)>,
     /// Whether the current branch is unreachable (holds a contradiction proof).
     contradiction: Option<Contradiction>,
+    /// Length of `env` at the last `is_contradictory()` scan.
+    contradiction_checked_len: Cell<usize>,
+    /// Cached result of the last `is_contradictory()` scan.
+    contradiction_cached: Cell<bool>,
+    /// Memoized `expand_eq_mode(term, prefer_arith_root)` results (cleared when `eqs` changes).
+    expand_eq_cache: RefCell<HashMap<(Term, bool), (Term, Proof)>>,
+    /// Cached `LinearForm -> env index` map for `O(1)` linear-shift lookup (rebuilt when `env` or `eqs` changes).
+    linear_shift_cache: RefCell<Option<(usize, HashMap<LinearForm, usize>)>>,
+    /// True if a `Le`/`Lt`/`Ne` was assumed since the last `is_contradictory()` scan
+    /// (when false, only newly added facts `env[checked_len..]` need checking).
+    ineq_added_since_check: Cell<bool>,
+    /// Prevents recursive re-entry into `derive_from_def` from derived equalities (eliminates 2^N proof-tree blowup).
+    in_derive: bool,
+}
+
+impl Clone for State {
+    fn clone(&self) -> Self {
+        Self {
+            env: self.env.clone(),
+            known: self.known.clone(),
+            edges: self.edges.clone(),
+            eqs: self.eqs.clone(),
+            nes: self.nes.clone(),
+            trues: self.trues.clone(),
+            falses: self.falses.clone(),
+            lo: self.lo.clone(),
+            hi: self.hi.clone(),
+            contradiction: self.contradiction.clone(),
+            contradiction_checked_len: Cell::new(self.contradiction_checked_len.get()),
+            contradiction_cached: Cell::new(self.contradiction_cached.get()),
+            expand_eq_cache: RefCell::new(HashMap::new()),
+            linear_shift_cache: RefCell::new(None),
+            ineq_added_since_check: Cell::new(self.ineq_added_since_check.get()),
+            in_derive: false,
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -75,27 +150,50 @@ impl State {
     /// True if `self` is already marked unreachable, or if any assumed `a < b`
     /// or `a == b` in `env` is contradicted by a certificate-checked proof.
     pub fn is_contradictory(&self) -> bool {
-        if self.contradiction.is_some() {
+        if self.contradiction.is_some() || self.contradiction_cached.get() {
             return true;
         }
+        let prev_len = self.contradiction_checked_len.get();
+        if prev_len == self.env.len() {
+            return false;
+        }
+        bump_metric(|m| m.contradiction_scans = m.contradiction_scans.saturating_add(1));
+        let start_idx = match self.ineq_added_since_check.get() {
+            true => 0,
+            false => prev_len,
+        };
         let sentinel = Fact::Lt(Term::Const(0), Term::Const(0));
-        for (idx, fact) in self.env.iter().enumerate() {
+        for (idx, fact) in self.env.iter().enumerate().skip(start_idx) {
             let lt_self = match fact {
                 Fact::Lt(a, b) => self
                     .prove_le(b, a)
                     .map(|p_le| Proof::TransLtLe(Box::new(Proof::Given(idx)), Box::new(p_le))),
-                Fact::Eq(a, b) => self
-                    .prove_lt(a, b)
-                    .map(|p_lt| {
-                        let p_le = Proof::EqToLe(Box::new(Proof::Sym(Box::new(Proof::Given(idx)))));
-                        Proof::TransLtLe(Box::new(p_lt), Box::new(p_le))
-                    })
-                    .or_else(|| {
-                        self.prove_lt(b, a).map(|p_lt| {
-                            let p_le = Proof::EqToLe(Box::new(Proof::Given(idx)));
+                Fact::Eq(a, b) => {
+                    // `a == b` is contradictory iff a strict difference path `a + off <= b`
+                    // (or `b + off <= a`) with `off >= 1` exists (interval contradictions are
+                    // already caught eagerly by `check_interval_contradiction` in `record`).
+                    let strict_diff = |u: &Term, v: &Term| -> Option<Proof> {
+                        let (off, p_diff) = self.find_diff_path(u, v).filter(|(o, _)| *o >= 1)?;
+                        let p_step = Proof::AddLe(
+                            Box::new(Proof::EqToLe(Box::new(Proof::Refl(u.clone())))),
+                            Box::new(Proof::ConstLe(1, off)),
+                        );
+                        let p_succ = Proof::TransLe(Box::new(p_step), Box::new(p_diff));
+                        Some(Proof::LeSuccToLt(Box::new(p_succ)))
+                    };
+                    strict_diff(a, b)
+                        .map(|p_lt| {
+                            let p_le =
+                                Proof::EqToLe(Box::new(Proof::Sym(Box::new(Proof::Given(idx)))));
                             Proof::TransLtLe(Box::new(p_lt), Box::new(p_le))
                         })
-                    }),
+                        .or_else(|| {
+                            strict_diff(b, a).map(|p_lt| {
+                                let p_le = Proof::EqToLe(Box::new(Proof::Given(idx)));
+                                Proof::TransLtLe(Box::new(p_lt), Box::new(p_le))
+                            })
+                        })
+                }
                 Fact::Ne(a, b) => {
                     self.prove_le(a, b)
                         .zip(self.prove_le(b, a))
@@ -112,11 +210,18 @@ impl State {
                         p: Box::new(lt_self),
                         goal: sentinel.clone(),
                     };
-                    return cert::check_goal(&self.env, &p, &sentinel);
+                    let ok = cert::check_goal(&self.env, &p, &sentinel);
+                    self.contradiction_checked_len.set(self.env.len());
+                    self.contradiction_cached.set(ok);
+                    self.ineq_added_since_check.set(false);
+                    return ok;
                 }
                 None => {}
             }
         }
+        self.contradiction_checked_len.set(self.env.len());
+        self.contradiction_cached.set(false);
+        self.ineq_added_since_check.set(false);
         false
     }
 
@@ -150,6 +255,14 @@ impl State {
             return p.clone();
         }
         let idx = self.env.len();
+        match &fact {
+            Fact::Le(Term::Const(c), Term::Var(_)) if *c == i64::MIN as i128 => {}
+            Fact::Le(Term::Var(_), Term::Const(c)) if *c == i64::MAX as i128 => {}
+            Fact::Le(..) | Fact::Lt(..) | Fact::Ne(..) => {
+                self.ineq_added_since_check.set(true);
+            }
+            Fact::Eq(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {}
+        }
         self.env.push(fact.clone());
         let proof = Proof::Given(idx);
         self.record(fact, proof.clone());
@@ -179,11 +292,28 @@ impl State {
                         _ => {}
                     }
                 }
-                match self.prove_ne(&a, &b) {
-                    Some(ne_p) => {
-                        self.set_contradiction(Contradiction::EqNe(proof.clone(), ne_p));
-                    }
-                    None => {}
+                let a_has_strict = self
+                    .edges
+                    .get(&a)
+                    .is_some_and(|es| es.iter().any(|e| e.offset != 0));
+                let b_has_strict = self
+                    .edges
+                    .get(&b)
+                    .is_some_and(|es| es.iter().any(|e| e.offset != 0));
+                let const_mismatch = match (&a, &b) {
+                    (Term::Const(x), Term::Const(y)) => x != y,
+                    _ => false,
+                };
+                let skip_ne = self.in_derive
+                    | (!const_mismatch & self.nes.is_empty() & !a_has_strict & !b_has_strict);
+                match skip_ne {
+                    false => match self.prove_ne(&a, &b) {
+                        Some(ne_p) => {
+                            self.set_contradiction(Contradiction::EqNe(proof.clone(), ne_p));
+                        }
+                        None => {}
+                    },
+                    true => {}
                 }
                 self.eqs
                     .entry(a.clone())
@@ -193,11 +323,26 @@ impl State {
                     .entry(b.clone())
                     .or_default()
                     .push((a.clone(), sym.clone()));
+                self.expand_eq_cache.borrow_mut().clear();
+                *self.linear_shift_cache.borrow_mut() = None;
                 // `a == b` implies `a <= b` and `b <= a`.
                 let ab = Proof::EqToLe(Box::new(proof.clone()));
-                let ba = Proof::EqToLe(Box::new(sym));
+                let ba = Proof::EqToLe(Box::new(sym.clone()));
                 self.add_le_edge(a.clone(), b.clone(), 0, ab.clone());
                 self.add_le_edge(b.clone(), a.clone(), 0, ba.clone());
+                // Decompose affine equalities like `j == i + 1` or `mid == lo + (hi - lo) / 2`
+                // BEFORE transferring loose `i64::MIN..=i64::MAX` bounds from `a` onto `b`
+                // (otherwise `hi[b]` gets polluted with `i64::MAX` before `eval_hi(b)` computes
+                // the tighter bound `hi[x] + 1`).
+                match self.in_derive {
+                    false => {
+                        self.in_derive = true;
+                        self.derive_from_def(&a, &b, &proof);
+                        self.derive_from_def(&b, &a, &sym);
+                        self.in_derive = false;
+                    }
+                    true => {}
+                }
                 // Propagate constant intervals across equality.
                 match (&b, &a) {
                     (Term::Const(c), _) => {
@@ -228,8 +373,6 @@ impl State {
                         }
                     }
                 }
-                // Decompose affine equalities like `j == i + 1` or `mid == lo + (hi - lo) / 2`.
-                self.derive_from_def(&a, &b, &proof);
             }
             Fact::Ne(a, b) => {
                 match self.prove_eq(&a, &b) {
@@ -500,18 +643,32 @@ impl State {
             // already known, derive `lhs == base2 + (k + k2)` (e.g. two pushes:
             // `len(ys) == len(xs) + 1`, `len(zs) == len(ys) + 1` =>
             // `len(zs) == len(xs) + 2`).
+            let mut composed = 0usize;
             for (base_def, p_base) in self.eqs.get(&base).cloned().unwrap_or_default() {
-                let (base2, total) = match split_offset(&base_def)
-                    .and_then(|(b2, k2)| Some((b2, k.checked_add(k2)?)))
+                match composed >= 4 {
+                    true => break,
+                    false => {}
+                }
+                let (base2, k2, total) = match split_offset(&base_def)
+                    .and_then(|(b2, k2)| Some((b2, k2, k.checked_add(k2)?)))
                 {
                     Some(v) => v,
                     None => continue,
                 };
+                match (base2 == *lhs, k2 == 0) {
+                    (false, false) => {}
+                    _ => continue,
+                }
                 let collapsed = match total == 0 {
                     true => base2.clone(),
                     false => Term::add(base2.clone(), Term::Const(total)),
                 };
                 let goal = Fact::Eq(lhs.clone(), collapsed.clone());
+                match self.known.contains_key(&goal) {
+                    true => continue,
+                    false => {}
+                }
+                composed = composed.saturating_add(1);
                 let subst_rhs = Term::add(base_def.clone(), Term::Const(k));
                 let p_subst = Proof::Subst {
                     eq: Box::new(p_base),
@@ -885,21 +1042,27 @@ impl State {
             let norm = Proof::LinearNorm(Term::add(src.clone(), Term::Const(0)), dst.clone());
             return Some((0, Proof::EqToLe(Box::new(norm))));
         }
-        // Bounded BFS keeping the best offset seen for each visited node.
-        let mut best: HashMap<Term, (i128, Proof)> = HashMap::new();
-        let mut queue: VecDeque<(Term, i128, Proof)> = VecDeque::new();
-        let init_norm = Proof::LinearNorm(Term::add(src.clone(), Term::Const(0)), src.clone());
-        let init_p = Proof::EqToLe(Box::new(init_norm));
-        best.insert(src.clone(), (0, init_p.clone()));
-        queue.push_back((src.clone(), 0, init_p));
+        // Append-only BFS state arena `(node, edge_off, parent_idx, edge_proof)`.
+        // Never overwrites prior parent links (immune to 0-offset cycles) and
+        // reconstructs the `Proof` chain ONLY if `dst` is actually reached.
+        let mut best: HashMap<Term, i128> = HashMap::new();
+        let mut arena: Vec<(Term, i128, Option<usize>, Option<Proof>)> = Vec::new();
+        let mut queue: VecDeque<(usize, i128)> = VecDeque::new();
+        best.insert(src.clone(), 0);
+        arena.push((src.clone(), 0, None, None));
+        queue.push_back((0, 0));
 
-        let mut answer: Option<(i128, Proof)> = None;
+        let mut best_dst: Option<(i128, usize)> = None;
         let mut visits = 0usize;
-        while let Some((cur, cur_off, cur_p)) = queue.pop_front() {
+        'bfs: while let Some((cur_idx, cur_off)) = queue.pop_front() {
             visits = visits.saturating_add(1);
             match visits > 256 {
                 true => break,
                 false => {}
+            }
+            let cur = arena[cur_idx].0.clone();
+            if best.get(&cur).is_some_and(|&b| cur_off < b) {
+                continue;
             }
             let Some(outs) = self.edges.get(&cur) else {
                 continue;
@@ -911,31 +1074,49 @@ impl State {
                 };
                 // Positive cycle back to `src`: stop expanding instead of spinning.
                 match (&edge.to == src, next_off > 0) {
-                    (true, true) => return answer,
+                    (true, true) => break 'bfs,
                     _ => {}
                 }
-                // Combine `src + cur_off <= cur` and `cur + edge.offset <= edge.to`
-                // into `src + next_off <= edge.to`.
-                let combined = chain_diff(
-                    src,
-                    &cur,
-                    cur_off,
-                    edge.offset,
-                    next_off,
-                    cur_p.clone(),
-                    edge.proof.clone(),
-                );
-                if &edge.to == dst && answer.as_ref().is_none_or(|(o, _)| next_off > *o) {
-                    answer = Some((next_off, combined.clone()));
-                }
-                let improve = best.get(&edge.to).is_none_or(|(o, _)| next_off > *o);
+                let improve = best.get(&edge.to).is_none_or(|&o| next_off > o);
                 if improve {
-                    best.insert(edge.to.clone(), (next_off, combined.clone()));
-                    queue.push_back((edge.to.clone(), next_off, combined));
+                    best.insert(edge.to.clone(), next_off);
+                    let next_idx = arena.len();
+                    arena.push((
+                        edge.to.clone(),
+                        edge.offset,
+                        Some(cur_idx),
+                        Some(edge.proof.clone()),
+                    ));
+                    match (&edge.to == dst, best_dst.is_none_or(|(o, _)| next_off > o)) {
+                        (true, true) => {
+                            best_dst = Some((next_off, next_idx));
+                        }
+                        _ => {}
+                    }
+                    queue.push_back((next_idx, next_off));
                 }
             }
         }
-        answer
+        let (final_off, dst_idx) = best_dst?;
+        let mut hops: Vec<(Term, i128, Proof)> = Vec::new();
+        let mut idx = dst_idx;
+        while let Some(prev_idx) = arena[idx].2 {
+            let prev_term = arena[prev_idx].0.clone();
+            let edge_off = arena[idx].1;
+            let edge_p = arena[idx].3.clone()?;
+            hops.push((prev_term, edge_off, edge_p));
+            idx = prev_idx;
+        }
+        hops.reverse();
+        let init_norm = Proof::LinearNorm(Term::add(src.clone(), Term::Const(0)), src.clone());
+        let mut cur_p = Proof::EqToLe(Box::new(init_norm));
+        let mut cur_off = 0i128;
+        for (prev, edge_off, edge_p) in hops {
+            let next_off = cur_off.checked_add(edge_off)?;
+            cur_p = chain_diff(src, &prev, cur_off, edge_off, next_off, cur_p, edge_p);
+            cur_off = next_off;
+        }
+        Some((final_off, cur_p))
     }
 
     fn contradiction_for(&self, goal: Fact) -> Option<Proof> {
@@ -969,6 +1150,7 @@ impl State {
     /// Prove `goal`, validating the constructed proof through [`cert::check_goal`]
     /// before returning it.
     pub fn prove(&self, goal: &Fact) -> Option<Proof> {
+        bump_metric(|m| m.prove_calls = m.prove_calls.saturating_add(1));
         let p = self.prove_raw(goal)?;
         cert::check_goal(&self.env, &p, goal).then_some(p)
     }
@@ -1140,6 +1322,7 @@ impl State {
         forbidden: &HashSet<Term>,
         prefer_arith: bool,
     ) -> Option<(Term, Proof)> {
+        bump_metric(|m| m.eq_bfs_calls = m.eq_bfs_calls.saturating_add(1));
         let mut visited: HashSet<Term> = HashSet::new();
         let mut queue: VecDeque<(Term, Proof)> = VecDeque::new();
         visited.insert(atom.clone());
@@ -1212,6 +1395,10 @@ impl State {
     }
 
     fn expand_eq_mode(&self, a: &Term, prefer_arith_root: bool) -> (Term, Proof) {
+        let cache_key = (a.clone(), prefer_arith_root);
+        if let Some(cached) = self.expand_eq_cache.borrow().get(&cache_key).cloned() {
+            return cached;
+        }
         let mut cur = a.clone();
         let mut proof = Proof::Refl(a.clone());
         let mut replaced: HashSet<Term> = HashSet::new();
@@ -1259,7 +1446,11 @@ impl State {
                 target: Box::new(proof),
             };
         }
-        (cur, proof)
+        let res = (cur, proof);
+        self.expand_eq_cache
+            .borrow_mut()
+            .insert(cache_key, res.clone());
+        res
     }
 
     /// Expand an arithmetic term `t` into `nt` with proofs of both `t <= nt` and `nt <= t`.
@@ -1469,64 +1660,74 @@ impl State {
             }
         }
         // Additive monotonicity: `a <= x` and `0 <= y` => `a <= x + y` (and equal to `b`).
+        // Skip constant RHS (`x + Const`) which is already handled in O(1) by `find_diff_path` / `split_offset`.
         for (b_eq, p_b_to_beq) in self.collect_eq_class(b) {
             if let Term::Add(x, y) = &b_eq {
-                if let (Some(p_ax), Some(p_0y)) = (
-                    self.prove_le_d(a, x, next, visited),
-                    self.prove_le_d(&Term::Const(0), y, next, visited),
-                ) {
-                    let p_sum = Proof::AddLe(Box::new(p_ax), Box::new(p_0y));
-                    let p_norm = Proof::LinearNorm(a.clone(), Term::add(a.clone(), Term::Const(0)));
-                    let p_le_add =
-                        Proof::TransLe(Box::new(Proof::EqToLe(Box::new(p_norm))), Box::new(p_sum));
-                    return Some(Proof::TransLe(
-                        Box::new(p_le_add),
-                        Box::new(Proof::EqToLe(Box::new(Proof::Sym(Box::new(p_b_to_beq))))),
-                    ));
+                if matches!(y.as_ref(), Term::Const(_)) {
+                    continue;
+                }
+                if let Some(p_0y) = self.prove_le_d(&Term::Const(0), y, next, visited) {
+                    if let Some(p_ax) = self.prove_le_d(a, x, next, visited) {
+                        let p_sum = Proof::AddLe(Box::new(p_ax), Box::new(p_0y));
+                        let p_norm =
+                            Proof::LinearNorm(a.clone(), Term::add(a.clone(), Term::Const(0)));
+                        let p_le_add = Proof::TransLe(
+                            Box::new(Proof::EqToLe(Box::new(p_norm))),
+                            Box::new(p_sum),
+                        );
+                        return Some(Proof::TransLe(
+                            Box::new(p_le_add),
+                            Box::new(Proof::EqToLe(Box::new(Proof::Sym(Box::new(p_b_to_beq))))),
+                        ));
+                    }
                 }
             }
         }
-        // Addition monotonicity: `a <= x + y` when `a <= x && 0 <= y` (or `0 <= x && a <= y`),
-        // and `x + y <= u + v` when `x <= u && y <= v` (or swapped).
+        // Addition monotonicity: `x + y <= u + v` when `x <= u && y <= v` (or swapped).
+        // Short-circuit and skip `Add(x, Const) <= Add(u, Const)` when `y > v` or swapped
+        // against constants to avoid 4^N blowup on deeply nested `(((x + 1) + 1) + ...)`.
         if let (Term::Add(x, y), Term::Add(u, v)) = (a, b) {
-            match (
-                self.prove_le_d(x, u, next, visited),
-                self.prove_le_d(y, v, next, visited),
-            ) {
-                (Some(px), Some(py)) => return Some(Proof::AddLe(Box::new(px), Box::new(py))),
-                _ => {}
+            match self.prove_le_d(y, v, next, visited) {
+                Some(py) => match self.prove_le_d(x, u, next, visited) {
+                    Some(px) => return Some(Proof::AddLe(Box::new(px), Box::new(py))),
+                    None => {}
+                },
+                None => {}
             }
-            match (
-                self.prove_le_d(x, v, next, visited),
-                self.prove_le_d(y, u, next, visited),
-            ) {
-                (Some(px), Some(py)) => {
-                    let sum = Proof::AddLe(Box::new(px), Box::new(py));
-                    let swap = Proof::EqToLe(Box::new(Proof::LinearNorm(
-                        Term::add((**v).clone(), (**u).clone()),
-                        b.clone(),
-                    )));
-                    return Some(Proof::TransLe(Box::new(sum), Box::new(swap)));
-                }
-                _ => {}
+            match (y.as_ref(), v.as_ref()) {
+                (Term::Const(_), Term::Const(_)) => {}
+                _ => match self.prove_le_d(y, u, next, visited) {
+                    Some(py) => match self.prove_le_d(x, v, next, visited) {
+                        Some(px) => {
+                            let sum = Proof::AddLe(Box::new(px), Box::new(py));
+                            let swap = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                                Term::add((**v).clone(), (**u).clone()),
+                                b.clone(),
+                            )));
+                            return Some(Proof::TransLe(Box::new(sum), Box::new(swap)));
+                        }
+                        None => {}
+                    },
+                    None => {}
+                },
             }
         }
         // Swapped additive monotonicity: `0 <= x && a <= y => a <= x + y`.
         // (`a <= x && 0 <= y` is already handled by the `collect_eq_class(b)` loop above.)
         if let Term::Add(x, y) = b {
-            match (
-                self.prove_le_d(&Term::Const(0), x, next, visited),
-                self.prove_le_d(a, y, next, visited),
-            ) {
-                (Some(p0), Some(pa)) => {
-                    let norm = Proof::EqToLe(Box::new(Proof::LinearNorm(
-                        a.clone(),
-                        Term::add(Term::Const(0), a.clone()),
-                    )));
-                    let sum = Proof::AddLe(Box::new(p0), Box::new(pa));
-                    return Some(Proof::TransLe(Box::new(norm), Box::new(sum)));
-                }
-                _ => {}
+            match self.prove_le_d(a, y, next, visited) {
+                Some(pa) => match self.prove_le_d(&Term::Const(0), x, next, visited) {
+                    Some(p0) => {
+                        let norm = Proof::EqToLe(Box::new(Proof::LinearNorm(
+                            a.clone(),
+                            Term::add(Term::Const(0), a.clone()),
+                        )));
+                        let sum = Proof::AddLe(Box::new(p0), Box::new(pa));
+                        return Some(Proof::TransLe(Box::new(norm), Box::new(sum)));
+                    }
+                    None => {}
+                },
+                None => {}
             }
         }
         match depth > 1 {
@@ -1561,53 +1762,78 @@ impl State {
     fn prove_le_by_linear_shift(&self, a: &Term, b: &Term) -> Option<Proof> {
         let (na, pa_le, _) = self.expand_le_pair(a);
         let (nb, _, pb_ge) = self.expand_le_pair(b);
-        let goal_diff = Term::sub(nb.clone(), na.clone());
-        for (idx, fact) in self.env.iter().enumerate() {
-            let (u, v, p_uv) = match fact {
-                Fact::Le(u, v) => (u.clone(), v.clone(), Proof::Given(idx)),
-                Fact::Lt(u, v) => (
-                    Term::add(u.clone(), Term::Const(1)),
-                    v.clone(),
-                    Proof::LtToLeSucc(Box::new(Proof::Given(idx))),
-                ),
-                Fact::Eq(..) | Fact::Ne(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => continue,
-            };
-            let (nu, _, pu_ge) = self.expand_le_pair(&u);
-            let (nv, pv_le, _) = self.expand_le_pair(&v);
-            let known_diff = Term::sub(nv.clone(), nu.clone());
-            match cert::linear_eq(&goal_diff, &known_diff) {
-                true => {}
-                false => continue,
+        let goal_form = cert::norm_linear(&Term::sub(nb.clone(), na.clone()))?;
+        let env_len = self.env.len();
+        let needs_rebuild = match self.linear_shift_cache.borrow().as_ref() {
+            Some((cached_len, _)) => *cached_len != env_len,
+            None => true,
+        };
+        if needs_rebuild {
+            bump_metric(|m| m.linear_shift_rebuilds = m.linear_shift_rebuilds.saturating_add(1));
+            let mut map: HashMap<LinearForm, usize> = HashMap::new();
+            for (idx, fact) in self.env.iter().enumerate() {
+                let (u, v) = match fact {
+                    Fact::Le(Term::Const(_), Term::Var(_))
+                    | Fact::Le(Term::Var(_), Term::Const(_)) => continue,
+                    Fact::Le(u, v) => (u.clone(), v.clone()),
+                    Fact::Lt(u, v) => (Term::add(u.clone(), Term::Const(1)), v.clone()),
+                    Fact::Eq(..) | Fact::Ne(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => {
+                        continue;
+                    }
+                };
+                let (nu, _, _) = self.expand_le_pair(&u);
+                let (nv, _, _) = self.expand_le_pair(&v);
+                match cert::norm_linear(&Term::sub(nv, nu)) {
+                    Some(form) => {
+                        map.entry(form).or_insert(idx);
+                    }
+                    None => {}
+                }
             }
-            // `nu <= u <= v <= nv`
-            let p_nuv = Proof::TransLe(
-                Box::new(Proof::TransLe(Box::new(pu_ge), Box::new(p_uv))),
-                Box::new(pv_le),
-            );
-            let shift = Term::sub(na.clone(), nu.clone());
-            let p_shifted = Proof::AddLe(
-                Box::new(p_nuv),
-                Box::new(Proof::EqToLe(Box::new(Proof::Refl(shift.clone())))),
-            );
-            let p_l = Proof::EqToLe(Box::new(Proof::LinearNorm(
-                na.clone(),
-                Term::add(nu, shift.clone()),
-            )));
-            let p_r = Proof::EqToLe(Box::new(Proof::LinearNorm(
-                Term::add(nv, shift),
-                nb.clone(),
-            )));
-            let p_mid = Proof::TransLe(
-                Box::new(Proof::TransLe(Box::new(p_l), Box::new(p_shifted))),
-                Box::new(p_r),
-            );
-            let full = Proof::TransLe(
-                Box::new(Proof::TransLe(Box::new(pa_le.clone()), Box::new(p_mid))),
-                Box::new(pb_ge.clone()),
-            );
-            return Some(full);
+            *self.linear_shift_cache.borrow_mut() = Some((env_len, map));
         }
-        None
+        let idx = self
+            .linear_shift_cache
+            .borrow()
+            .as_ref()
+            .and_then(|(_, map)| map.get(&goal_form).copied())?;
+        let (u, v, p_uv) = match self.env.get(idx)? {
+            Fact::Le(u, v) => (u.clone(), v.clone(), Proof::Given(idx)),
+            Fact::Lt(u, v) => (
+                Term::add(u.clone(), Term::Const(1)),
+                v.clone(),
+                Proof::LtToLeSucc(Box::new(Proof::Given(idx))),
+            ),
+            Fact::Eq(..) | Fact::Ne(..) | Fact::BoolTrue(_) | Fact::BoolFalse(_) => return None,
+        };
+        let (nu, _, pu_ge) = self.expand_le_pair(&u);
+        let (nv, pv_le, _) = self.expand_le_pair(&v);
+        // `nu <= u <= v <= nv`
+        let p_nuv = Proof::TransLe(
+            Box::new(Proof::TransLe(Box::new(pu_ge), Box::new(p_uv))),
+            Box::new(pv_le),
+        );
+        let shift = Term::sub(na.clone(), nu.clone());
+        let p_shifted = Proof::AddLe(
+            Box::new(p_nuv),
+            Box::new(Proof::EqToLe(Box::new(Proof::Refl(shift.clone())))),
+        );
+        let p_l = Proof::EqToLe(Box::new(Proof::LinearNorm(
+            na.clone(),
+            Term::add(nu, shift.clone()),
+        )));
+        let p_r = Proof::EqToLe(Box::new(Proof::LinearNorm(
+            Term::add(nv, shift),
+            nb.clone(),
+        )));
+        let p_mid = Proof::TransLe(
+            Box::new(Proof::TransLe(Box::new(p_l), Box::new(p_shifted))),
+            Box::new(p_r),
+        );
+        Some(Proof::TransLe(
+            Box::new(Proof::TransLe(Box::new(pa_le), Box::new(p_mid))),
+            Box::new(pb_ge),
+        ))
     }
 
     fn prove_lt(&self, a: &Term, b: &Term) -> Option<Proof> {
